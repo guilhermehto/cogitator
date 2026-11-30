@@ -52,6 +52,8 @@ type Agent struct {
 
 	Workspace   string
 	SessionName string
+	// Members are the repo roots a workspace session checks out, in order.
+	Members []string
 
 	Harness   string
 	Provider  string
@@ -293,6 +295,7 @@ func managedAgents(in Input, panes paneIndex, live map[string][]state.SessionVie
 				Branch:       sess.Session.Branch,
 				Workspace:    ws.Workspace.Name,
 				SessionName:  sess.Session.Name,
+				Members:      memberRepos(sess.Session),
 				Harness:      sess.Session.Harness,
 				Provider:     sess.Provider,
 				SessionID:    sess.SessionID,
@@ -304,6 +307,14 @@ func managedAgents(in Input, panes paneIndex, live map[string][]state.SessionVie
 		}
 	}
 	return agents
+}
+
+func memberRepos(sess workspace.Session) []string {
+	repos := make([]string, 0, len(sess.Members))
+	for _, m := range sess.Members {
+		repos = append(repos, m.RepoPath)
+	}
+	return repos
 }
 
 // liveByDir groups the live sessions of this multiplexer by canonical

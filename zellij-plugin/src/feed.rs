@@ -11,6 +11,8 @@ pub struct Agent {
     pub branch: String,
     pub workspace: String,
     pub session_name: String,
+    /// A workspace session's member repo roots, in order.
+    pub members: Vec<String>,
     pub harness: String,
     pub title: String,
     pub tab: String,
@@ -215,7 +217,7 @@ mod tests {
 
     #[test]
     fn parses_full_agent() {
-        let input = r#"{"version":1,"home":"/h","agents":[{"id":"/a/b#s1","dir":"/a/b","kind":"worktree","repo":"r","branch":"br","workspace":"w","session_name":"s","harness":"omp","title":"t","tab":"LEX-1","attention":"question","state":"running","group":"needs_you","last_activity":"2026-01-01T00:00:00Z","ordered_at":"2025-12-31T23:00:00Z","mux_session":"m","window_id":"1","pane_id":"2","session_owned":true,"extra":"x"}]}"#;
+        let input = r#"{"version":1,"home":"/h","agents":[{"id":"/a/b#s1","dir":"/a/b","kind":"worktree","repo":"r","branch":"br","workspace":"w","session_name":"s","members":["/src/api","/src/web"],"harness":"omp","title":"t","tab":"LEX-1","attention":"question","state":"running","group":"needs_you","last_activity":"2026-01-01T00:00:00Z","ordered_at":"2025-12-31T23:00:00Z","mux_session":"m","window_id":"1","pane_id":"2","session_owned":true,"extra":"x"}]}"#;
         let feed = parse(input).unwrap();
         assert_eq!(feed.home, "/h");
         assert_eq!(
@@ -228,6 +230,7 @@ mod tests {
                 branch: "br".into(),
                 workspace: "w".into(),
                 session_name: "s".into(),
+                members: vec!["/src/api".into(), "/src/web".into()],
                 harness: "omp".into(),
                 title: "t".into(),
                 tab: "LEX-1".into(),

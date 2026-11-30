@@ -13,6 +13,10 @@ const GLYPH_ERROR: &str = "\u{f0026}";
 const GLYPH_FINISHED: &str = "\u{f012c}";
 const GLYPH_MISSING: &str = "\u{f0e7a}";
 const GLYPH_HERE: &str = "▌";
+const GLYPH_TAB: &str = "\u{f04e9}";
+const GLYPH_BRANCH: &str = "\u{f062c}";
+const GLYPH_REPO: &str = "\u{f0ccf}";
+const GLYPH_WORKSPACE: &str = "\u{f0cd0}";
 
 const HARNESS_WIDTH: usize = 11;
 const DETAIL_MIN_WIDTH: usize = 80;
@@ -74,7 +78,6 @@ const DIM: Style = Style::fg(240);
 const HEADER: Style = Style::fg(244).bold();
 const RECENT: Style = Style::fg(244).italic();
 const REPO: Style = Style::fg(103);
-const PATH: Style = Style::fg(240).italic();
 const HINT: Style = Style::fg(214).italic();
 const HINT_KEY: Style = Style::fg(111).bold();
 const ERROR: Style = Style::fg(196);
@@ -316,11 +319,10 @@ struct RowMark {
     here: bool,
 }
 
-// agent_row lays out an agent as the TUI does: status and name with (when
-// wide enough) harness and age on the right, then, on a second line when the
-// agent has them, the tab label and muted session title under the name. A
-// gutter bar marks the agent the user is sitting at on every line of its row,
-// whichever row carries the band.
+// agent_row lays out an agent as the TUI does: status and lead label with
+// (when wide enough) harness and age on the right, then the rest of
+// row_labels one per line under the lead. A gutter bar marks the agent the
+// user is sitting at on every line of its row, whichever row carries the band.
 fn agent_row(agent: &Agent, mark: RowMark, cols: usize, now: i64, home: &str) -> Vec<String> {
     let age = agent
         .last_activity_secs()
@@ -328,15 +330,10 @@ fn agent_row(agent: &Agent, mark: RowMark, cols: usize, now: i64, home: &str) ->
         .unwrap_or_default();
 
     let status = status_cell(agent);
-    let mut detail = vec![
-        gutter(mark.here),
-        span(" ".repeat(status.text.chars().count()), PLAIN),
-    ];
+    let indent = " ".repeat(status.text.chars().count());
+    let mut labels = row_labels(agent, home).into_iter();
     let mut left = vec![gutter(mark.here), status];
-    left.extend(styled_target(agent, home));
-    let detail_text = styled_detail(agent);
-    let has_detail = !detail_text.is_empty();
-    detail.extend(detail_text);
+    left.extend(labels.next().unwrap_or_default());
     let mut right = vec![span(age.clone(), DIM)];
 
     if cols >= DETAIL_MIN_WIDTH {
@@ -352,7 +349,9 @@ fn agent_row(agent: &Agent, mark: RowMark, cols: usize, now: i64, home: &str) ->
 
     let bg = mark.band.then_some(BAND_BG);
     let mut row = vec![paint(&truncate(name, cols), bg)];
-    if has_detail {
+    for label in labels {
+        let mut detail = vec![gutter(mark.here), span(indent.clone(), PLAIN)];
+        detail.extend(label);
         row.push(paint(&pad(truncate(detail, cols), cols), bg));
     }
     row
@@ -388,46 +387,68 @@ fn attention_glyph(attention: &str) -> (&'static str, Style) {
     }
 }
 
-// styled_target names what the agent works in, with the repo or workspace
-// muted so the branch or session reads first.
+// row_labels names an agent one fact per line, as the TUI's agentRowLabels:
+// the tab label the user gave it, else what it works on, then the repo or
+// workspace it works in.
+fn row_labels(agent: &Agent, home: &str) -> Vec<Line> {
+    let mut labels = Vec::new();
+    if !agent.tab.is_empty() {
+        labels.push(vec![span(
+            format!("{GLYPH_TAB} {}", agent.tab),
+            lead_style(agent),
+        )]);
+    }
+    labels.push(styled_target(agent, home));
+    if let Some(place) = styled_place(agent) {
+        labels.push(place);
+    }
+    labels
+}
+
+// styled_target names what the agent works on: its branch, else its
+// directory.
 fn styled_target(agent: &Agent, home: &str) -> Line {
     let lead = lead_style(agent);
-    let repo = repo_style(agent);
 
     match agent.kind.as_str() {
-        "workspace" => vec![
-            span(agent.workspace.clone(), repo),
-            span("/", DIM),
-            span(agent.session_name.clone(), lead),
-        ],
         "stray" => vec![
             span(abbreviate_home(&agent.dir, home), lead),
             span(" ", PLAIN),
             span("stray", RECENT),
         ],
+        "workspace" if agent.branch.is_empty() => {
+            vec![span(format!("{GLYPH_BRANCH} {}", agent.session_name), lead)]
+        }
         _ if agent.branch.is_empty() => vec![span(abbreviate_home(&agent.dir, home), lead)],
-        _ => vec![
-            span(base_name(&agent.repo), repo),
-            span("·", DIM),
-            span(agent.branch.clone(), lead),
-        ],
+        _ => vec![span(format!("{GLYPH_BRANCH} {}", agent.branch), lead)],
     }
 }
 
-// styled_detail is the line under an agent's name: its tab label, then its
-// session title muted unless the label already is the title.
-fn styled_detail(agent: &Agent) -> Line {
-    let mut line = Vec::new();
-    if !agent.tab.is_empty() {
-        line.push(span(agent.tab.clone(), lead_style(agent)));
-    }
-    if !agent.title.is_empty() && agent.title != agent.tab {
-        if !line.is_empty() {
-            line.push(span("  ", PLAIN));
+// styled_place names, muted, the repo the agent's branch lives in, or its
+// workspace with the session when that is not named for the branch, and the
+// workspace's member repos.
+fn styled_place(agent: &Agent) -> Option<Line> {
+    let repo = repo_style(agent);
+
+    match agent.kind.as_str() {
+        "workspace" => {
+            let mut place = format!("{GLYPH_WORKSPACE} {}", agent.workspace);
+            if !agent.branch.is_empty() && agent.session_name != agent.branch {
+                place.push_str(&format!(" ▸ {}", agent.session_name));
+            }
+            if !agent.members.is_empty() {
+                let names: Vec<String> = agent.members.iter().map(|m| base_name(m)).collect();
+                place.push_str(&format!(" · {}", names.join(" ")));
+            }
+            Some(vec![span(place, repo)])
         }
-        line.push(span(agent.title.clone(), PATH));
+        "stray" => None,
+        _ if agent.branch.is_empty() => None,
+        _ => Some(vec![span(
+            format!("{GLYPH_REPO} {}", base_name(&agent.repo)),
+            repo,
+        )]),
     }
-    line
 }
 
 // lead_style dims a stopped agent's own text.
@@ -656,13 +677,13 @@ mod tests {
     }
 
     #[test]
-    fn row_without_tab_or_title_keeps_to_one_line() {
+    fn rows_leave_the_session_title_out() {
         let app = app_from(
             r#"{"version":1,"agents":[{"id":"/a","dir":"/a"},{"id":"/b","dir":"/b","title":"fix it"}]}"#,
         );
         assert_eq!(
             plain_lines(&render(&app, 5, 40, NOW))[..4],
-            ["Idle · 2", " · /a", " · /b", "   fix it"]
+            ["Idle · 2", " · /a", " · /b", ""]
         );
     }
 
@@ -676,18 +697,49 @@ mod tests {
     }
 
     #[test]
-    fn worktree_row_shows_repo_folder_and_branch() {
+    fn worktree_row_puts_the_repo_folder_under_the_branch() {
         let app = one_agent(r#""kind":"worktree","repo":"/Users/me/.dotfiles","branch":"main""#);
         assert_eq!(
-            plain_lines(&render(&app, 5, 40, NOW))[1],
-            " · .dotfiles·main"
+            plain_lines(&render(&app, 5, 40, NOW))[1..3],
+            [
+                format!(" · {GLYPH_BRANCH} main"),
+                format!("   {GLYPH_REPO} .dotfiles")
+            ]
+        );
+    }
+
+    fn workspace_lines(fields: &str) -> Vec<String> {
+        let app = one_agent(&format!(
+            r#""kind":"workspace","workspace":"w","members":["/src/api","/src/web"],{fields}"#
+        ));
+        plain_lines(&render(&app, 5, 40, NOW))[1..3].to_vec()
+    }
+
+    #[test]
+    fn workspace_row_puts_the_workspace_and_its_members_under_the_branch() {
+        assert_eq!(
+            workspace_lines(r#""session_name":"feat","branch":"feat""#),
+            [
+                format!(" · {GLYPH_BRANCH} feat"),
+                format!("   {GLYPH_WORKSPACE} w · api web")
+            ]
         );
     }
 
     #[test]
-    fn workspace_row_shows_workspace_and_session() {
-        let app = one_agent(r#""kind":"workspace","workspace":"w","session_name":"s""#);
-        assert_eq!(plain_lines(&render(&app, 5, 40, NOW))[1], " · w/s");
+    fn workspace_row_names_a_session_apart_from_its_branch() {
+        assert_eq!(
+            workspace_lines(r#""session_name":"checkout","branch":"feat""#)[1],
+            format!("   {GLYPH_WORKSPACE} w ▸ checkout · api web")
+        );
+    }
+
+    #[test]
+    fn unbranched_workspace_row_names_the_session_in_place_of_the_branch() {
+        assert_eq!(
+            workspace_lines(r#""session_name":"s""#)[0],
+            format!(" · {GLYPH_BRANCH} s")
+        );
     }
 
     #[test]
@@ -712,20 +764,23 @@ mod tests {
     #[test]
     fn stopped_agents_are_dimmed() {
         let app = one_agent(r#""kind":"worktree","repo":"r","branch":"b","state":"stopped""#);
-        let row = &row_colours(&app, 40);
+        let row = &render(&app, 5, 40, NOW)[1..3].join("\n");
         assert!(
             row.contains(&format!("38;5;240m{GLYPH_STOPPED} ")),
             "{row:?}"
         );
-        assert!(row.contains("38;5;240mb"), "{row:?}");
-        assert!(row.contains("38;5;240mr"), "{row:?}");
+        assert!(
+            row.contains(&format!("38;5;240m{GLYPH_BRANCH} b")),
+            "{row:?}"
+        );
+        assert!(row.contains(&format!("38;5;240m{GLYPH_REPO} r")), "{row:?}");
     }
 
     #[test]
     fn running_agents_mute_the_repo() {
         let app = one_agent(r#""kind":"worktree","repo":"r","branch":"b","state":"running""#);
-        let row = &row_colours(&app, 40);
-        assert!(row.contains("38;5;103mr"), "{row:?}");
+        let row = &render(&app, 5, 40, NOW)[2];
+        assert!(row.contains(&format!("38;5;103m{GLYPH_REPO} r")), "{row:?}");
     }
 
     #[test]
@@ -750,29 +805,26 @@ mod tests {
     }
 
     #[test]
-    fn tab_label_and_title_sit_under_the_name() {
+    fn tab_label_leads_and_the_branch_and_repo_sit_under_it() {
         let app = one_agent(
             r#""kind":"worktree","repo":"r","branch":"b","tab":"LEX-123","title":"fix it","last_activity":"2025-12-31T23:55:00Z""#,
         );
         let lines = plain_lines(&render(&app, 5, 40, NOW));
-        assert!(lines[1].starts_with(" · r·b "), "{:?}", lines[1]);
+        assert!(
+            lines[1].starts_with(&format!(" · {GLYPH_TAB} LEX-123 ")),
+            "{:?}",
+            lines[1]
+        );
         assert!(lines[1].ends_with(" 5m"), "{:?}", lines[1]);
-        assert_eq!(lines[2], "   LEX-123  fix it");
-    }
-
-    #[test]
-    fn title_shows_alone_and_is_not_repeated_as_tab() {
-        let untabbed = one_agent(r#""kind":"stray","title":"fix it""#);
-        assert_eq!(plain_lines(&render(&untabbed, 5, 40, NOW))[2], "   fix it");
-
-        let titled = one_agent(r#""kind":"stray","tab":"fix it","title":"fix it""#);
-        let lines = plain_lines(&render(&titled, 5, 90, NOW));
-        assert_eq!(lines.join("\n").matches("fix it").count(), 1, "{lines:?}");
+        assert_eq!(
+            lines[2..4],
+            [format!("   {GLYPH_BRANCH} b"), format!("   {GLYPH_REPO} r")]
+        );
     }
 
     fn two_tabs_at_second() -> App {
         let mut app = app_from(
-            r#"{"version":1,"agents":[{"id":"/a","dir":"/a","title":"a","window_id":"s:1"},{"id":"/b","dir":"/b","title":"b","window_id":"s:2"}]}"#,
+            r#"{"version":1,"agents":[{"id":"/a","dir":"/a","tab":"a","window_id":"s:1"},{"id":"/b","dir":"/b","tab":"b","window_id":"s:2"}]}"#,
         );
         sits_at(&mut app, "s:2");
         app
@@ -842,12 +894,14 @@ mod tests {
 
     #[test]
     fn long_names_truncate_with_ellipsis_counting_chars() {
-        let app = one_agent(
-            r#""kind":"workspace","workspace":"ñandú","session_name":"日本語日本語日本語""#,
-        );
+        let app =
+            one_agent(r#""kind":"workspace","workspace":"w","session_name":"ñandú日本語日本語""#);
         let row = plain(&render(&app, 5, 16, NOW)[1]);
         assert_eq!(row.chars().count(), 16);
-        assert!(row.starts_with(" · ñandú/日本語日…"), "{row:?}");
+        assert!(
+            row.starts_with(&format!(" · {GLYPH_BRANCH} ñandú日本語…")),
+            "{row:?}"
+        );
     }
 
     #[test]
@@ -958,13 +1012,27 @@ mod tests {
             app.handle_key(Key::Down);
         }
         let lines = plain_lines(&render(&app, 4, 40, NOW));
-        assert_eq!(lines[..3], ["   d", " · /e", "   e"]);
+        assert_eq!(
+            lines[..3],
+            [
+                "   /d".to_string(),
+                format!(" · {GLYPH_TAB} e"),
+                "   /e".into()
+            ]
+        );
 
         for _ in 0..4 {
             app.handle_key(Key::Up);
         }
         let lines = plain_lines(&render(&app, 4, 40, NOW));
-        assert_eq!(lines[..3], ["Idle · 5", " · /a", "   a"]);
+        assert_eq!(
+            lines[..3],
+            [
+                "Idle · 5".to_string(),
+                format!(" · {GLYPH_TAB} a"),
+                "   /a".into()
+            ]
+        );
     }
 
     #[test]
@@ -972,7 +1040,10 @@ mod tests {
         let mut app = tabbed_app(&["a", "b", "c"]);
         app.handle_key(Key::Down);
         app.handle_key(Key::Down);
-        assert_eq!(plain_lines(&render(&app, 1, 40, NOW)), [" · /c"]);
+        assert_eq!(
+            plain_lines(&render(&app, 1, 40, NOW)),
+            [format!(" · {GLYPH_TAB} c")]
+        );
     }
 
     #[test]

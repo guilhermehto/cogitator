@@ -149,7 +149,7 @@ func TestPickKeepsLastListWhenRefreshFails(t *testing.T) {
 	m, _ = drive(t, m, pickListMsg{err: agentfeed.ErrBusy})
 
 	view := m.View()
-	if !strings.Contains(view, "api·fix-auth") || !strings.Contains(view, agentfeed.ErrBusy.Error()) {
+	if !strings.Contains(view, "fix-auth") || !strings.Contains(view, agentfeed.ErrBusy.Error()) {
 		t.Fatalf("expected stale list plus error:\n%s", view)
 	}
 }

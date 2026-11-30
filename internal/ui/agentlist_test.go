@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -67,7 +68,8 @@ func TestAgentListMatchesSidebarSectionsAndOldestFirstOrder(t *testing.T) {
 	view := ansi.Strip(l.View(agentListNow, 60, 40))
 
 	last := -1
-	for _, want := range []string{"Needs you · 2", "r·ask-old", "r·ask-new", "Working · 1", "r·unknown", "Done · 1", "r·done", "Idle · 2", "r·stopped", "r·idle"} {
+	branch := func(name string) string { return glyphAgentBranch + " " + name }
+	for _, want := range []string{"Needs you · 2", branch("ask-old"), branch("ask-new"), "Working · 1", branch("unknown"), "Done · 1", branch("done"), "Idle · 2", branch("stopped"), branch("idle")} {
 		idx := strings.Index(view, want)
 		if idx < 0 || idx < last {
 			t.Fatalf("%q missing or out of order in:\n%s", want, view)
@@ -76,16 +78,46 @@ func TestAgentListMatchesSidebarSectionsAndOldestFirstOrder(t *testing.T) {
 	}
 }
 
-func TestAgentListNamesRowsByKind(t *testing.T) {
-	l := newAgentList()
-	l.SetAgents(agentsInEveryGroup())
+func TestAgentListNamesEachAgentOneFactPerLine(t *testing.T) {
+	previous := agentHomeDir
+	agentHomeDir = "/Users/x"
+	t.Cleanup(func() { agentHomeDir = previous })
 
-	view := l.View(agentListNow, 100, 40)
+	worktree := worktreeAgent("/a", "/src/api", "fix-auth", agents.GroupIdle, state.AttnInactive, settings.StateRunning)
+	tabbed := worktree
+	tabbed.Tab = "LEX-123"
+	session := agents.Agent{
+		ID: "/ws/feat", Dir: "/ws/feat", Kind: agents.KindWorkspace, Workspace: "shop", SessionName: "feat", Branch: "feat",
+		Members: []string{"/src/api", "/src/web"},
+	}
+	renamedSession := session
+	renamedSession.SessionName = "checkout"
+	unbranchedSession := agents.Agent{ID: "/ws/old", Dir: "/ws/old", Kind: agents.KindWorkspace, Workspace: "shop", SessionName: "old"}
+	stray := agents.Agent{ID: "/Users/x/scratch", Dir: "/Users/x/scratch", Kind: agents.KindStray, Tab: "notes"}
 
-	for _, want := range []string{"api·fix-auth", "shop/checkout", "scratch stray"} {
-		if !strings.Contains(view, want) {
-			t.Fatalf("view missing %q:\n%s", want, view)
-		}
+	tests := []struct {
+		name  string
+		agent agents.Agent
+		want  []string
+	}{
+		{"puts the repo under the branch", worktree, []string{glyphAgentBranch + " fix-auth", glyphAgentRepo + " api"}},
+		{"leads with the tab label", tabbed, []string{glyphAgentTab + " LEX-123", glyphAgentBranch + " fix-auth", glyphAgentRepo + " api"}},
+		{"puts the workspace and its members under the branch", session, []string{glyphAgentBranch + " feat", glyphAgentWorkspace + " shop · api web"}},
+		{"names a session apart from its branch", renamedSession, []string{glyphAgentBranch + " feat", glyphAgentWorkspace + " shop ▸ checkout · api web"}},
+		{"names an unbranched session in place of the branch", unbranchedSession, []string{glyphAgentBranch + " old", glyphAgentWorkspace + " shop"}},
+		{"puts a stray dir under its tab label", stray, []string{glyphAgentTab + " notes", "~/scratch stray"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var lines []string
+			for _, label := range agentRowLabels(tt.agent) {
+				lines = append(lines, ansi.Strip(label))
+			}
+
+			if !slices.Equal(lines, tt.want) {
+				t.Fatalf("row lines = %q, want %q", lines, tt.want)
+			}
+		})
 	}
 }
 
@@ -140,12 +172,12 @@ func TestAgentListShowsHarnessOnWideRowsOnly(t *testing.T) {
 	if strings.Contains(narrow, "opencode") {
 		t.Fatalf("narrow row should keep only status, name and age:\n%s", narrow)
 	}
-	if !strings.Contains(narrow, "api·main") || !strings.Contains(narrow, "5m") {
+	if !strings.Contains(narrow, glyphAgentBranch+" main") || !strings.Contains(narrow, "5m") {
 		t.Fatalf("narrow row missing name or age:\n%s", narrow)
 	}
 }
 
-func TestAgentListPutsTabLabelAndTitleUnderTheName(t *testing.T) {
+func TestAgentListIndentsLabelsUnderTheLeadAndLeavesTheTitleOut(t *testing.T) {
 	a := worktreeAgent("/a", "/r/api", "main", agents.GroupIdle, state.AttnInactive, settings.StateRunning)
 	a.Tab = "LEX-123"
 	a.Title = "Fix flaky test"
@@ -154,28 +186,16 @@ func TestAgentListPutsTabLabelAndTitleUnderTheName(t *testing.T) {
 
 	lines := strings.Split(ansi.Strip(l.View(agentListNow, 50, 40)), "\n")
 
-	if len(lines) != 3 {
-		t.Fatalf("want header and a two-line row, got:\n%s", strings.Join(lines, "\n"))
+	if len(lines) != 4 {
+		t.Fatalf("want header and a three-line row, got:\n%s", strings.Join(lines, "\n"))
 	}
-	if name := lines[1]; !strings.HasPrefix(name, glyphInactive+" api·main ") || !strings.HasSuffix(name, " 5m") {
-		t.Fatalf("first line = %q, want status, name and age", name)
+	if lead := lines[1]; !strings.HasPrefix(lead, glyphInactive+" "+glyphAgentTab+" LEX-123 ") || !strings.HasSuffix(lead, " 5m") {
+		t.Fatalf("first line = %q, want status, tab label and age", lead)
 	}
-	if detail := strings.TrimRight(lines[2], " "); detail != "  LEX-123  Fix flaky test" {
-		t.Fatalf("second line = %q, want tab label and title under the name", detail)
-	}
-}
-
-func TestAgentListKeepsRowWithoutTabOrTitleToOneLine(t *testing.T) {
-	bare := worktreeAgent("/a", "/r/api", "main", agents.GroupIdle, state.AttnInactive, settings.StateRunning)
-	titled := worktreeAgent("/b", "/r/web", "main", agents.GroupIdle, state.AttnInactive, settings.StateRunning)
-	titled.Title = "Fix flaky test"
-	l := newAgentList()
-	l.SetAgents([]agents.Agent{bare, titled})
-
-	lines := strings.Split(ansi.Strip(l.View(agentListNow, 50, 40)), "\n")
-
-	if len(lines) != 4 || !strings.Contains(lines[1], "api·main") || !strings.Contains(lines[2], "web·main") {
-		t.Fatalf("want header, a one-line row, then a two-line row, got:\n%s", strings.Join(lines, "\n"))
+	for i, want := range []string{"  " + glyphAgentBranch + " main", "  " + glyphAgentRepo + " api"} {
+		if got := strings.TrimRight(lines[i+2], " "); got != want {
+			t.Fatalf("line %d = %q, want %q", i+2, got, want)
+		}
 	}
 }
 
@@ -186,7 +206,6 @@ func TestAgentListCursorBandCoversBothRowLines(t *testing.T) {
 	defer r.SetColorProfile(orig)
 
 	list := agentsInEveryGroup()[:2]
-	list[0].Title = "Fix auth"
 	l := newAgentList()
 	l.SetAgents(list)
 	open, _, _ := strings.Cut(lipgloss.NewStyle().Background(wtSelectedBg).Render("\x00"), "\x00")
@@ -216,7 +235,7 @@ func TestAgentListMutesRepoAndDimsItForStoppedAgents(t *testing.T) {
 
 	view := l.View(agentListNow, 60, 40)
 
-	for _, want := range []string{"38;5;103mapi", "38;5;240mdocs"} {
+	for _, want := range []string{"38;5;103m" + glyphAgentRepo + " api", "38;5;240m" + glyphAgentRepo + " docs"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("view missing %q:\n%q", want, view)
 		}
@@ -224,40 +243,25 @@ func TestAgentListMutesRepoAndDimsItForStoppedAgents(t *testing.T) {
 }
 
 func TestAgentListTellsStoppedAgentsFromIdleOnesByGlyph(t *testing.T) {
-	idle := worktreeAgent("/i", "/src/api", "main", agents.GroupIdle, state.AttnInactive, settings.StateRunning)
-	stopped := worktreeAgent("/s", "/src/docs", "main", agents.GroupStopped, state.AttnInactive, settings.StateStopped)
+	idle := worktreeAgent("/i", "/src/api", "api-main", agents.GroupIdle, state.AttnInactive, settings.StateRunning)
+	stopped := worktreeAgent("/s", "/src/docs", "docs-main", agents.GroupStopped, state.AttnInactive, settings.StateStopped)
 	l := newAgentList()
 	l.SetAgents([]agents.Agent{idle, stopped})
 
 	rows := map[string]string{}
 	for _, line := range strings.Split(ansi.Strip(l.View(agentListNow, 60, 40)), "\n") {
-		for _, name := range []string{"api·main", "docs·main"} {
+		for _, name := range []string{"api-main", "docs-main"} {
 			if strings.Contains(line, name) {
 				rows[name] = line
 			}
 		}
 	}
 
-	if !strings.HasPrefix(rows["api·main"], glyphInactive) {
-		t.Fatalf("idle row = %q, want the hollow circle", rows["api·main"])
+	if !strings.HasPrefix(rows["api-main"], glyphInactive) {
+		t.Fatalf("idle row = %q, want the hollow circle", rows["api-main"])
 	}
-	if !strings.HasPrefix(rows["docs·main"], glyphWtStopped) || strings.Contains(rows["docs·main"], glyphInactive) {
-		t.Fatalf("stopped row = %q, want the stop glyph only", rows["docs·main"])
-	}
-}
-
-func TestAgentListShowsTabLabelOnNarrowRowsWithoutRepeatingItAsTitle(t *testing.T) {
-	a := agents.Agent{ID: "/l#s1", Dir: "/l", Kind: agents.KindStray, Harness: "omp", Title: "Fix login", Tab: "Fix login", State: settings.StateRunning}
-	l := newAgentList()
-	l.SetAgents([]agents.Agent{a})
-
-	narrow, wide := l.View(agentListNow, 50, 40), l.View(agentListNow, 100, 40)
-
-	if !strings.Contains(narrow, "Fix login") {
-		t.Fatalf("narrow row missing tab label:\n%s", narrow)
-	}
-	if got := strings.Count(wide, "Fix login"); got != 1 {
-		t.Fatalf("wide row shows the label %d times:\n%s", got, wide)
+	if !strings.HasPrefix(rows["docs-main"], glyphWtStopped) || strings.Contains(rows["docs-main"], glyphInactive) {
+		t.Fatalf("stopped row = %q, want the stop glyph only", rows["docs-main"])
 	}
 }
 

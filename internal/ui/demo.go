@@ -101,6 +101,7 @@ func demoAgents(now time.Time) []agents.Agent {
 		{
 			ID: "~/workspaces/checkout/pkce-rollout", Dir: "~/workspaces/checkout/pkce-rollout",
 			Kind: agents.KindWorkspace, Workspace: "checkout", SessionName: "pkce-rollout",
+			Branch: "pkce-rollout", Members: []string{api, "~/src/web-app"},
 			Harness: "claude-code", Tab: "LEX-42", Title: "Roll PKCE out across services",
 			Group: agents.GroupWorking, Attention: state.AttnActive, State: settings.StateRunning,
 			LastActivity: mins(9), OrderedAt: mins(9),

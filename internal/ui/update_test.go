@@ -427,7 +427,7 @@ func TestDemoAgentsTabFillsEverySection(t *testing.T) {
 
 	out := m.View()
 
-	for _, want := range []string{"Needs you · 3", "Working · 2", "Done · 1", "Idle · 3", "checkout/pkce-rollout"} {
+	for _, want := range []string{"Needs you · 3", "Working · 2", "Done · 1", "Idle · 3", "LEX-42", "checkout · api-gateway web-app"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("demo agents tab missing %q:\n%s", want, out)
 		}

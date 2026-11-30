@@ -19,20 +19,22 @@ type ExportList struct {
 }
 
 type ExportAgent struct {
-	ID           string `json:"id"`
-	Dir          string `json:"dir"`
-	Kind         string `json:"kind"`
-	Repo         string `json:"repo"`
-	Branch       string `json:"branch"`
-	Workspace    string `json:"workspace"`
-	SessionName  string `json:"session_name"`
-	Harness      string `json:"harness"`
-	Title        string `json:"title"`
-	Tab          string `json:"tab"`
-	Attention    string `json:"attention"`
-	State        string `json:"state"`
-	Group        string `json:"group"`
-	LastActivity string `json:"last_activity"`
+	ID          string `json:"id"`
+	Dir         string `json:"dir"`
+	Kind        string `json:"kind"`
+	Repo        string `json:"repo"`
+	Branch      string `json:"branch"`
+	Workspace   string `json:"workspace"`
+	SessionName string `json:"session_name"`
+	// Members are a workspace session's repo roots; omitted for other kinds.
+	Members      []string `json:"members,omitempty"`
+	Harness      string   `json:"harness"`
+	Title        string   `json:"title"`
+	Tab          string   `json:"tab"`
+	Attention    string   `json:"attention"`
+	State        string   `json:"state"`
+	Group        string   `json:"group"`
+	LastActivity string   `json:"last_activity"`
 	// OrderedAt places the agent in oldest-first lists; see agents.Agent.
 	OrderedAt  string `json:"ordered_at"`
 	MuxSession string `json:"mux_session"`
@@ -61,6 +63,7 @@ func exportAgent(a agents.Agent) ExportAgent {
 		Branch:       a.Branch,
 		Workspace:    a.Workspace,
 		SessionName:  a.SessionName,
+		Members:      a.Members,
 		Harness:      a.Harness,
 		Title:        a.Title,
 		Tab:          a.Tab,

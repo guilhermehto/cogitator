@@ -232,7 +232,10 @@ func TestBuildSkipsPlaceholdersMissingAndPendingSessions(t *testing.T) {
 		Sessions: []workspace.SessionStatus{
 			{Session: workspace.Session{Name: "pending"}},
 			{
-				Session:   workspace.Session{Name: "feat", Dir: "/ws/feat", Branch: "feat", Harness: "opencode"},
+				Session: workspace.Session{
+					Name: "feat", Dir: "/ws/feat", Branch: "feat", Harness: "opencode",
+					Members: []workspace.SessionMember{{RepoPath: "/src/api"}, {RepoPath: "/src/web"}},
+				},
 				State:     settings.StateRunning,
 				Attention: state.AttnQuestionPending, LastActivity: ago(time.Minute),
 			},
@@ -243,7 +246,7 @@ func TestBuildSkipsPlaceholdersMissingAndPendingSessions(t *testing.T) {
 	if len(got) != 1 || got[0].ID != "/ws/feat" || got[0].Kind != KindWorkspace || got[0].Group != GroupNeedsYou {
 		t.Fatalf("agents = %+v, want only the workspace session needing attention", got)
 	}
-	if got[0].Workspace != "ws" || got[0].SessionName != "feat" {
+	if got[0].Workspace != "ws" || got[0].SessionName != "feat" || !equal(got[0].Members, []string{"/src/api", "/src/web"}) {
 		t.Fatalf("workspace identity not carried: %+v", got[0])
 	}
 }

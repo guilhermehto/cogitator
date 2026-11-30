@@ -28,6 +28,13 @@ const (
 // agentHomeDir is read once so row labels can abbreviate it to "~".
 var agentHomeDir, _ = os.UserHomeDir()
 
+const (
+	glyphAgentTab       = "\U000f04e9" // 󰓩 tab
+	glyphAgentBranch    = "\U000f062c" // 󰘬 source branch
+	glyphAgentRepo      = "\U000f0ccf" // 󰳏 source repository
+	glyphAgentWorkspace = "\U000f0cd0" // 󰳐 source repository multiple
+)
+
 var agentRepoMutedStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("103"))
 
 type agentListIntent int
@@ -375,12 +382,13 @@ func windowLines(lines []string, cursorLine, cursorLines, height int) []string {
 	return lines[start : start+height]
 }
 
-// renderAgentRow lays out an agent's status and name, with harness (when wide
-// enough) and age on the right like a Repos row, then, on a second line when
-// the agent has them, its tab label and muted session title under the name.
+// renderAgentRow lays out an agent's status and lead label, with harness
+// (when wide enough) and age on the right like a Repos row, then the rest of
+// agentRowLabels one per line under the lead.
 func renderAgentRow(now time.Time, a agents.Agent, selected bool, width int) []string {
 	status := agentStatusCell(a)
-	left := status + agentStyledTarget(a)
+	labels := agentRowLabels(a)
+	left := status + labels[0]
 	right := dimStyle.Render(formatRelative(now, a.LastActivity))
 
 	if width >= agentDetailMinWidth {
@@ -388,16 +396,18 @@ func renderAgentRow(now time.Time, a agents.Agent, selected bool, width int) []s
 	}
 
 	name := left + "  " + right
-	styledDetail := agentStyledDetail(a)
-	detail := strings.Repeat(" ", ansi.StringWidth(status)) + styledDetail
 	if width > 0 {
 		gap := width - ansi.StringWidth(right) - 2
 		name = fitCell(left, max(gap, 0)) + "  " + right
-		detail = fitCell(detail, width)
 	}
 
 	lines := []string{name}
-	if styledDetail != "" {
+	indent := strings.Repeat(" ", ansi.StringWidth(status))
+	for _, label := range labels[1:] {
+		detail := indent + label
+		if width > 0 {
+			detail = fitCell(detail, width)
+		}
 		lines = append(lines, detail)
 	}
 	if selected {
@@ -415,45 +425,71 @@ func agentStatusCell(a agents.Agent) string {
 	return worktreeStatusCell(settings.Row{State: a.State, Attention: a.Attention})
 }
 
-// agentStyledName is agentName styled: agentStyledTarget led by the agent's
-// tab label when it has one.
+// agentStyledName is agentRowLabels on one line.
 func agentStyledName(a agents.Agent) string {
-	target := agentStyledTarget(a)
-	if a.Tab == "" {
-		return target
-	}
-	return agentLeadStyle(a).Render(a.Tab) + dimStyle.Render(agentTabSeparator) + target
+	return strings.Join(agentRowLabels(a), dimStyle.Render(agentTabSeparator))
 }
 
-// agentStyledTarget names what the agent works in, with the repo or workspace
-// muted so the branch or session reads first.
+// agentRowLabels names an agent one fact per line: the tab label the user
+// gave it, else what it works on, then the repo or workspace it works in.
+func agentRowLabels(a agents.Agent) []string {
+	var labels []string
+	if a.Tab != "" {
+		labels = append(labels, agentLeadStyle(a).Render(glyphAgentTab+" "+a.Tab))
+	}
+	labels = append(labels, agentStyledTarget(a))
+	if where := agentStyledWhere(a); where != "" {
+		labels = append(labels, where)
+	}
+	return labels
+}
+
+// agentStyledTarget names what the agent works on: its branch, else its
+// directory.
 func agentStyledTarget(a agents.Agent) string {
 	lead := agentLeadStyle(a)
+
+	switch {
+	case a.Kind == agents.KindStray:
+		return lead.Render(abbreviateHome(a.Dir)) + " " + recentStyle.Render("stray")
+	case a.Kind == agents.KindWorkspace && a.Branch == "":
+		return lead.Render(glyphAgentBranch + " " + a.SessionName)
+	case a.Branch == "":
+		return lead.Render(abbreviateHome(a.Dir))
+	default:
+		return lead.Render(glyphAgentBranch + " " + a.Branch)
+	}
+}
+
+// agentStyledWhere names, muted, the repo the agent's branch lives in, or
+// its workspace with the session when that is not named for the branch, and
+// the workspace's member repos.
+func agentStyledWhere(a agents.Agent) string {
 	repo := agentRepoStyle(a)
 
 	switch {
 	case a.Kind == agents.KindWorkspace:
-		return repo.Render(a.Workspace) + dimStyle.Render("/") + lead.Render(a.SessionName)
-	case a.Kind == agents.KindStray:
-		return lead.Render(abbreviateHome(a.Dir)) + " " + recentStyle.Render("stray")
-	case a.Branch == "":
-		return lead.Render(abbreviateHome(a.Dir))
+		where := glyphAgentWorkspace + " " + a.Workspace
+		if a.Branch != "" && a.SessionName != a.Branch {
+			where += " ▸ " + a.SessionName
+		}
+		if len(a.Members) > 0 {
+			where += " · " + strings.Join(repoNames(a.Members), " ")
+		}
+		return repo.Render(where)
+	case a.Kind == agents.KindStray || a.Branch == "":
+		return ""
 	default:
-		return repo.Render(filepath.Base(a.Repo)) + dimStyle.Render("·") + lead.Render(a.Branch)
+		return repo.Render(glyphAgentRepo + " " + filepath.Base(a.Repo))
 	}
 }
 
-// agentStyledDetail is the line under an agent's name: its tab label, then
-// its session title muted unless the label already is the title.
-func agentStyledDetail(a agents.Agent) string {
-	var parts []string
-	if a.Tab != "" {
-		parts = append(parts, agentLeadStyle(a).Render(a.Tab))
+func repoNames(repos []string) []string {
+	names := make([]string, len(repos))
+	for i, r := range repos {
+		names[i] = filepath.Base(r)
 	}
-	if a.Title != "" && a.Title != a.Tab {
-		parts = append(parts, wtPathStyle.Render(a.Title))
-	}
-	return strings.Join(parts, "  ")
+	return names
 }
 
 // agentLeadStyle dims a stopped agent's own text, as the Repos tab does.
