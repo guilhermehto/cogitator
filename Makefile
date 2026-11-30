@@ -2,7 +2,7 @@ BIN := cogitator
 SCHEMA_PORT := 17777
 SCHEMA_URL := http://127.0.0.1:$(SCHEMA_PORT)/doc
 
-.PHONY: test lint build run vet ci clean release generate capture-schema demo plugin plugin-bundle plugin-test install-dev
+.PHONY: test lint build run vet ci clean release generate capture-schema demo plugin plugin-bundle plugin-dev plugin-reload plugin-test install-dev
 
 test:
 	go test -race -count=1 ./...
@@ -56,19 +56,36 @@ capture-schema:
 		echo "failed to fetch $(SCHEMA_URL)"; \
 		exit 1
 
+PLUGIN_WASM := zellij-plugin/target/wasm32-wasip1/release/cogitator-zellij.wasm
+DEV_BIN = $(or $(shell go env GOBIN),$(shell go env GOPATH)/bin)/cogitator
+# DEV_PLUGIN keeps one path across builds so zellij can reload the docked
+# sidebar in place; its cogitator-zellij- prefix lets a release install
+# remove it.
+DEV_PLUGIN = $(or $(XDG_DATA_HOME),$(HOME)/.local/share)/cogitator/cogitator-zellij-dev.wasm
+
 plugin:
 	cd zellij-plugin && cargo build --release --target wasm32-wasip1
 
 # plugin-bundle copies the wasm where release builds (-tags bundledplugin)
 # embed it.
 plugin-bundle: plugin
-	cp zellij-plugin/target/wasm32-wasip1/release/cogitator-zellij.wasm internal/zellijplugin/cogitator-zellij.wasm
+	cp $(PLUGIN_WASM) internal/zellijplugin/cogitator-zellij.wasm
+
+plugin-dev: plugin
+	mkdir -p "$(dir $(DEV_PLUGIN))"
+	cp $(PLUGIN_WASM) "$(DEV_PLUGIN)"
 
 # install-dev installs a source build with the plugin embedded, then wires
-# zellij with it.
-install-dev: plugin-bundle
+# zellij to dock the dev copy of the plugin.
+install-dev: plugin-bundle plugin-dev
 	go install -tags bundledplugin ./cmd/cogitator
-	$(or $(shell go env GOBIN),$(shell go env GOPATH)/bin)/cogitator zellij install
+	"$(DEV_BIN)" zellij install --binary "$(DEV_BIN)" --plugin "$(DEV_PLUGIN)"
+
+# plugin-reload rebuilds the plugin and reloads the sidebars docked by
+# install-dev. zellij matches them by location and configuration, so the
+# configuration repeats the binary install-dev wrote into the layout.
+plugin-reload: plugin-dev
+	zellij action start-or-reload-plugin -c "cogitator=$(DEV_BIN)" "file:$(DEV_PLUGIN)"
 
 plugin-test:
 	cd zellij-plugin && cargo test
