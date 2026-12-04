@@ -17,11 +17,14 @@ go back to a session.
 
 Rules for the jump:
 
-- `--client C` names the multiplexer client that moves. Pass it when you know the client of
-  the user: the tmux client name (for example `/dev/ttys003`), or the zellij session name.
-  Do not guess it.
-- When you do not know the client, run the jump with no `--client`. Then tell the user that
-  you do not know their client, and that cogitator moved the client that shows its TUI.
+- `--client C` names the multiplexer client that moves: the tmux client name (for example
+  `/dev/ttys003`), or the zellij session name. Do not guess it.
+- The snapshot (`cogitator overseer prime`) has the line `client: <name>` when cogitator
+  knows the client that shows your session. Pass that name as `--client`. Read the newest
+  snapshot, because the client can change.
+- When the newest snapshot has no `client:` line, you do not know the client. Run the jump
+  with no `--client`. Then tell the user that you do not know their client, and that
+  cogitator moved the client that shows its TUI.
 - `outcome` is `focused` for a session that runs, and `resumed` for a stopped session that
   cogitator started again in its directory.
 - `dir_gone`: the directory of the stopped session does not exist. Say so.

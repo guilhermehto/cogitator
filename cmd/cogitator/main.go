@@ -711,9 +711,9 @@ type overseerCommand struct {
 	folder func() (string, error)
 	// currentClient names the multiplexer client that runs the command.
 	currentClient func() string
-	// prime prints the snapshot of the sessions and returns the exit code.
-	prime  func(ctx context.Context) int
-	stderr io.Writer
+	// snapshot prints the snapshot of the sessions.
+	snapshot agentcli.CLI
+	stderr   io.Writer
 }
 
 // overseerPrimeWord is the word after `overseer` that prints the snapshot
@@ -732,8 +732,8 @@ func runOverseerCommand(args []string) {
 
 			return loc.Client
 		},
-		prime:  agentcli.New(os.Stdout, os.Stderr).Prime,
-		stderr: os.Stderr,
+		snapshot: agentcli.New(os.Stdout, os.Stderr),
+		stderr:   os.Stderr,
 	}
 
 	os.Exit(command.run(context.Background(), args))
@@ -744,7 +744,11 @@ func (c overseerCommand) run(ctx context.Context, args []string) int {
 	// The session start hook runs `overseer prime`. It takes no argument, and
 	// a word after it must not turn the hook into a failure.
 	if len(args) > 0 && args[0] == overseerPrimeWord {
-		return c.prime(ctx)
+		// The hook runs in the pane of the overseer, so its client is the one
+		// that `cogitator jump --client` must move.
+		c.snapshot.CurrentClient = c.currentClient
+
+		return c.snapshot.Prime(ctx)
 	}
 
 	flags := flag.NewFlagSet("overseer", flag.ContinueOnError)

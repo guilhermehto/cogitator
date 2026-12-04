@@ -41,7 +41,7 @@ func TestGuideSection_ReportsASectionThatTheGuideDoesNotHave(t *testing.T) {
 	}
 }
 
-func TestGuideSection_RecallNeverChoosesAndNamesTheClientOfAJump(t *testing.T) {
+func TestGuideSection_RecallNeverChoosesAndPassesTheClientOfTheSnapshotToAJump(t *testing.T) {
 	section, _ := overseer.GuideSection("recall")
 	// The text is wrapped; the rules are read with no regard to line breaks.
 	recall := strings.Join(strings.Fields(section), " ")
@@ -51,8 +51,9 @@ func TestGuideSection_RecallNeverChoosesAndNamesTheClientOfAJump(t *testing.T) {
 		"One row: tell the user the purpose, the place and the state of the session, and offer the jump.",
 		"Two or more rows: show the candidates and ask which one.",
 		"Never choose",
-		"Pass it when you know the client of the user",
-		"When you do not know the client, run the jump with no `--client`. Then tell the user",
+		"The snapshot (`cogitator overseer prime`) has the line `client: <name>`",
+		"Pass that name as `--client`.",
+		"When the newest snapshot has no `client:` line, you do not know the client. Run the jump with no `--client`. Then tell the user",
 	} {
 		if !strings.Contains(recall, rule) {
 			t.Errorf("the section recall lacks %q:\n%s", rule, section)

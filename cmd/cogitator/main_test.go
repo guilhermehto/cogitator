@@ -5,17 +5,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/guilhermehto/cogitator/internal/agentcli"
 	"github.com/guilhermehto/cogitator/internal/agentfeed"
 	"github.com/guilhermehto/cogitator/internal/agents"
 	"github.com/guilhermehto/cogitator/internal/config"
 	"github.com/guilhermehto/cogitator/internal/pathnorm"
+	"github.com/guilhermehto/cogitator/internal/records"
 	"github.com/guilhermehto/cogitator/internal/tmuxinstall"
 	"github.com/guilhermehto/cogitator/internal/zellijinstall"
 )
@@ -388,8 +392,13 @@ func (f *fakeAgentFeed) Focus(_ context.Context, id, client string) error {
 	return f.focusErr
 }
 
+func (f *fakeAgentFeed) Probe(context.Context) agentfeed.DialState {
+	return agentfeed.Running
+}
+
 // newOverseerCommand returns the overseer command on feed, run from the
-// multiplexer client "current-client", and the ID of its overseer agent.
+// multiplexer client "current-client", and the ID of its overseer agent. Its
+// snapshot reads feed and a records directory with no file.
 func newOverseerCommand(t *testing.T, feed *fakeAgentFeed) (overseerCommand, string, *bytes.Buffer) {
 	t.Helper()
 
@@ -399,12 +408,20 @@ func newOverseerCommand(t *testing.T, feed *fakeAgentFeed) (overseerCommand, str
 		t.Fatalf("canonical overseer folder: %v", err)
 	}
 
+	recordsDir := records.Dir(t.TempDir())
 	stderr := &bytes.Buffer{}
 	command := overseerCommand{
 		feed:          feed,
 		folder:        func() (string, error) { return folder, nil },
 		currentClient: func() string { return "current-client" },
-		stderr:        stderr,
+		snapshot: agentcli.CLI{
+			Feed:        feed,
+			OpenRecords: func() (records.Reader, error) { return records.Open(recordsDir), nil },
+			Stdout:      io.Discard,
+			Stderr:      stderr,
+			Now:         time.Now,
+		},
+		stderr: stderr,
 	}
 
 	return command, agentID, stderr
@@ -491,22 +508,37 @@ func TestOverseerPrimePrintsTheSnapshotWithoutAFocus(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			feed := &fakeAgentFeed{}
 			command, _, stderr := newOverseerCommand(t, feed)
-			snapshots := 0
-			command.prime = func(context.Context) int {
-				snapshots++
-
-				return 0
-			}
+			stdout := &bytes.Buffer{}
+			command.snapshot.Stdout = stdout
 
 			code := command.run(context.Background(), tt.args)
 
-			if code != 0 || snapshots != 1 || len(feed.focusCalls) != 0 {
-				t.Errorf("exit code = %d, snapshots = %d, focus calls = %+v, want 0, 1 and none", code, snapshots, feed.focusCalls)
+			if code != 0 || len(feed.focusCalls) != 0 {
+				t.Errorf("exit code = %d, focus calls = %+v, want 0 and none", code, feed.focusCalls)
+			}
+			if snapshot := stdout.String(); !strings.HasPrefix(snapshot, "cogitator overseer snapshot of ") || !strings.Contains(snapshot, "\nclient: current-client\n") {
+				t.Errorf("stdout = %q, want the snapshot with the client that runs the command", snapshot)
 			}
 			if stderr.Len() != 0 {
 				t.Errorf("stderr = %q, want empty", stderr.String())
 			}
 		})
+	}
+}
+
+func TestOverseerPrimeNamesNoClientWhenTheMultiplexerGivesNone(t *testing.T) {
+	command, _, stderr := newOverseerCommand(t, &fakeAgentFeed{})
+	command.currentClient = func() string { return "" }
+	stdout := &bytes.Buffer{}
+	command.snapshot.Stdout = stdout
+
+	code := command.run(context.Background(), []string{"prime"})
+
+	if code != 0 || stderr.Len() != 0 {
+		t.Errorf("exit code = %d, stderr = %q, want 0 and empty", code, stderr.String())
+	}
+	if snapshot := stdout.String(); !strings.HasPrefix(snapshot, "cogitator overseer snapshot of ") || strings.Contains(snapshot, "\nclient: ") {
+		t.Errorf("stdout = %q, want the snapshot with no client line", snapshot)
 	}
 }
 

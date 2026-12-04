@@ -34,6 +34,11 @@ const (
 	// primeOverflowReserve is the room of an overflow line with a count of
 	// 10 digits.
 	primeOverflowReserve = len(primeOverflow) + 8
+
+	// primeClientUnits is the most UTF-16 code units of a client name. A tmux
+	// client is a terminal device and a zellij client is a session name, so a
+	// longer name is not one of them, and it would take the room of the lists.
+	primeClientUnits = 200
 )
 
 // Prime runs `cogitator overseer prime`: it prints the snapshot of the
@@ -47,7 +52,7 @@ func (c CLI) Prime(ctx context.Context) int {
 
 func (c CLI) primeText(ctx context.Context) string {
 	// A resumed session keeps its older snapshots, so each one tells its time.
-	head := "cogitator overseer snapshot of " + c.Now().UTC().Format(time.RFC3339) + "\n"
+	head := "cogitator overseer snapshot of " + c.Now().UTC().Format(time.RFC3339) + "\n" + c.primeClientLine()
 	foot := "\nCommands:\n" + overseer.CommandLines() + "Run `cogitator guide` before your first command.\n"
 
 	source, failed := c.loadStandup(ctx)
@@ -62,6 +67,21 @@ func (c CLI) primeText(ctx context.Context) string {
 		{"Pending launches (directory | place | purpose)", launchLines(source.shownLaunchRows())},
 	}
 	return head + primeDataBlock(lists, primeLimit-utf16Len(head)-utf16Len(foot)) + foot
+}
+
+// primeClientLine names the multiplexer client that shows the session of the
+// snapshot, as `cogitator jump --client` reads it. The line is outside the
+// data block, so a name that is not one plain line is left out.
+func (c CLI) primeClientLine() string {
+	if c.CurrentClient == nil {
+		return ""
+	}
+
+	client := c.CurrentClient()
+	if client == "" || utf16Len(client) > primeClientUnits || strings.ContainsFunc(client, unicode.IsControl) {
+		return ""
+	}
+	return "client: " + client + "\n"
 }
 
 // withoutOverseer leaves out the agent of the overseer: the session that

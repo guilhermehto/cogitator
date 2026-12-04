@@ -31,6 +31,10 @@ type CLI struct {
 	Stdout      io.Writer
 	Stderr      io.Writer
 	Now         func() time.Time
+	// CurrentClient names the multiplexer client that runs the command, and
+	// "" when the multiplexer gives none. This package cannot ask the
+	// multiplexer, so New leaves it nil, and nil gives no client.
+	CurrentClient func() string
 }
 
 // New returns a CLI on the feed socket of the running TUI and the record
