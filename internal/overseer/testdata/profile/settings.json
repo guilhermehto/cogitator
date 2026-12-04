@@ -1,0 +1,34 @@
+{
+  "permissions": {
+    "defaultMode": "dontAsk",
+    "allow": [
+      "Bash(cogitator sessions:*)",
+      "Bash(cogitator standup:*)",
+      "Bash(bd:*)",
+      "Read",
+      "Glob",
+      "Grep",
+      "Skill"
+    ],
+    "deny": ["Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"]
+  },
+  "sandbox": {
+    "network": {
+      "allowUnixSockets": ["<feed socket>"]
+    }
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [{ "type": "command", "command": "<bin> overseer prime" }]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Read|Glob|Grep|Skill|Edit|Write|NotebookEdit|WebFetch|WebSearch",
+        "hooks": [{ "type": "command", "command": "<bin> overseer gate" }]
+      }
+    ]
+  }
+}
