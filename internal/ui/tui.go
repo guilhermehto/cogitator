@@ -53,6 +53,11 @@ func RunTUI(cfg *config.Config, logger *slog.Logger, version string, bellEnabled
 		logger.Warn("roster load failed; starting without restored badges", "err", err)
 	}
 
+	// This process is the single writer of the session records. The writer
+	// stops with ctx. The hook providers get it before mgr.Start, because a
+	// hook frame that comes before the sink is set sends no turn event.
+	sessionRecords, places := startRecords(ctx, logger)
+
 	// Boot providers through the generic manager. The opencode provider owns
 	// its own mDNS discovery loop (discovery.Browse) and feeds the supervisor
 	// via OnAdd/OnRemove. The manager starts each provider in its own goroutine.
@@ -62,10 +67,12 @@ func RunTUI(cfg *config.Config, logger *slog.Logger, version string, bellEnabled
 	mgr.Register(ocProvider)
 	if cfg.CodexEnabled {
 		codexProvider := codex.NewProvider(cfg.CodexHome, cfg.CodexPollInterval, cfg.CodexRecencyWindow, logger)
+		recordTurnsOf(codexProvider, sessionRecords)
 		mgr.Register(codexProvider)
 	}
 	if cfg.ClaudeCodeEnabled {
 		claudeProvider := claudecode.NewProvider(cfg.ClaudeCodeHome, cfg.ClaudeCodePollInterval, cfg.ClaudeCodeRecencyWindow, logger)
+		recordTurnsOf(claudeProvider, sessionRecords)
 		mgr.Register(claudeProvider)
 	}
 	if cfg.OmpEnabled {
@@ -102,6 +109,9 @@ func RunTUI(cfg *config.Config, logger *slog.Logger, version string, bellEnabled
 	m.viewMarker = store
 	// Wire the workspace store so the Workspaces view can load workspaces.json.
 	m.store = wsStore
+	// Wire the place holder so the records get the worktree or the workspace
+	// session of their directory.
+	m.places = places
 	m.selfPaneID = m.mux.SelfPaneID()
 	feedSocket := agentfeed.SocketPath()
 	feedHolder, feedActions, stopFeed := startAgentFeed(ctx, feedSocket, logger)

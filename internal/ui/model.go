@@ -742,6 +742,10 @@ type model struct {
 	panesLoading bool
 	panesDirty   bool
 
+	// places gives the record store the managed directories; nil when the
+	// store is not running (--demo, init failure).
+	places *placeHolder
+
 	// badges is the backend seam for the focus poll that publishes @cog_*
 	// badges; nil disables it (--demo, no feed, backend without badges).
 	badges       badgeBackend
@@ -2428,6 +2432,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.rowsBuilding = false
 		m.refreshAgents()
+		m.refreshPlaces()
 		if m.rowsDirty {
 			m.rowsDirty = false
 			m.rowsBuilding = true
@@ -2445,6 +2450,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.pruneWsPendingDeletes()
 		m.wsBuilding = false
 		m.refreshAgents()
+		m.refreshPlaces()
 		var reloadC tea.Cmd
 		if m.wsDirty {
 			m.wsDirty = false
