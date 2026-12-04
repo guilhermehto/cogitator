@@ -17,6 +17,8 @@ var (
 	guideRecall string
 	//go:embed templates/guide-standup.md
 	guideStandup string
+	//go:embed templates/guide-dispatch.md
+	guideDispatch string
 	//go:embed templates/guide-errors.md
 	guideErrors string
 	//go:embed templates/skill-stub.md
@@ -34,6 +36,7 @@ func guideSections() []guideSection {
 	return []guideSection{
 		{"recall", guideRecall},
 		{"standup", guideStandup},
+		{"dispatch", guideDispatch},
 		{"errors", guideErrors},
 	}
 }
@@ -48,10 +51,12 @@ func GuideSections() []string {
 	return names
 }
 
-// Guide returns the full guide as markdown: the rules, the commands, then
-// each section.
+// Guide returns the full guide as markdown: the rules, the commands, the
+// index of the sections, then each section.
 func Guide() string {
-	parts := []string{guideIntro, "## Commands\n\n" + commandLines}
+	sectionIndex := "`cogitator guide <section>` prints one section alone: " + strings.Join(GuideSections(), ", ") + ".\n"
+
+	parts := []string{guideIntro, "## Commands\n\n" + commandLines, sectionIndex}
 	for _, section := range guideSections() {
 		parts = append(parts, section.text)
 	}

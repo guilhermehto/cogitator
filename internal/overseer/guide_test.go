@@ -29,9 +29,35 @@ func TestGuide_HoldsTheRulesTheCommandsAndEachSection(t *testing.T) {
 	}
 }
 
-func TestGuideSections_AreRecallStandupAndErrors(t *testing.T) {
-	if names := overseer.GuideSections(); !slices.Equal(names, []string{"recall", "standup", "errors"}) {
-		t.Errorf("sections = %v, want recall, standup, errors", names)
+func TestGuideSections_AreRecallStandupDispatchAndErrors(t *testing.T) {
+	if names := overseer.GuideSections(); !slices.Equal(names, []string{"recall", "standup", "dispatch", "errors"}) {
+		t.Errorf("sections = %v, want recall, standup, dispatch, errors", names)
+	}
+}
+
+func TestGuide_ListsItsSectionsAfterTheCommands(t *testing.T) {
+	sectionIndex := "`cogitator guide <section>` prints one section alone: recall, standup, dispatch, errors.\n"
+
+	if guide := overseer.Guide(); !strings.Contains(guide, overseer.CommandLines()+"\n"+sectionIndex) {
+		t.Errorf("the guide lacks the index of its sections after the commands:\n%s", guide)
+	}
+}
+
+// An agent reads the guide at each session, so each section stays short.
+func TestGuideSection_HasSixtyLinesAtMost(t *testing.T) {
+	for _, name := range overseer.GuideSections() {
+		section, _ := overseer.GuideSection(name)
+
+		if lines := strings.Count(section, "\n"); lines > 60 {
+			t.Errorf("the section %s has %d lines, want 60 at most", name, lines)
+		}
+	}
+}
+
+// Tracker flows live in skills outside the repository.
+func TestGuide_NamesNoTracker(t *testing.T) {
+	if guide := strings.ToLower(overseer.Guide()); strings.Contains(guide, "beads") {
+		t.Error("the guide has the word beads")
 	}
 }
 
@@ -61,6 +87,32 @@ func TestGuideSection_RecallNeverChoosesAndPassesTheClientOfTheSnapshotToAJump(t
 	}
 }
 
+func TestGuideSection_DispatchAsksBeforeItChoosesAndRetriesOnlyTheSameCommand(t *testing.T) {
+	section, _ := overseer.GuideSection("dispatch")
+	// The text is wrapped; the rules are read with no regard to line breaks.
+	dispatch := strings.Join(strings.Fields(section), " ")
+
+	for _, rule := range []string{
+		"Recall first (section Recall). When a session has the work, offer the jump and do not dispatch.",
+		"Dispatch at once when the repositories and the task give one target. Ask the user when a repository, the workspace or the name is not clear.",
+		"When you are not sure, add `--dry-run` first",
+		"The name comes from the caller",
+		"cogitator never makes a name",
+		"When a task exists, always pass `--task TRACKER:ID` and `--purpose TEXT`.",
+		"`outcome` `existing`: the session exists, and nothing was created. Offer the jump",
+		"`delivery.state` `unconfirmed`: cogitator did not see the prompt arrive",
+		"Tell the user. Do not retry, and do not send the prompt again.",
+		"`no_workspace`: no workspace has exactly these repositories. Ask the user before you create one.",
+		"`cogitator workspaces create --name NAME --repo R --repo R`",
+		"`ambiguous_repo`, `ambiguous_workspace`: show `error.candidates` and ask. Never choose.",
+		"Retry only when `error.retry` is `same_command`.",
+	} {
+		if !strings.Contains(dispatch, rule) {
+			t.Errorf("the section dispatch lacks %q:\n%s", rule, section)
+		}
+	}
+}
+
 func TestCommandLines_NameASubcommandOnEachLine(t *testing.T) {
 	lines := strings.Split(strings.TrimSuffix(overseer.CommandLines(), "\n"), "\n")
 
@@ -69,7 +121,7 @@ func TestCommandLines_NameASubcommandOnEachLine(t *testing.T) {
 			t.Errorf("command line %q, want one cogitator subcommand", line)
 		}
 	}
-	if len(lines) < 5 {
-		t.Errorf("got %d command lines, want search, list, show, standup and jump at least", len(lines))
+	if len(lines) < 7 {
+		t.Errorf("got %d command lines, want search, list, show, standup, jump, dispatch and workspaces create at least", len(lines))
 	}
 }

@@ -4,3 +4,5 @@
 - `cogitator sessions link <handle> [--task TRACKER:ID] [--purpose TEXT]`: set what one session is for.
 - `cogitator standup [--all]`: what each agent does now.
 - `cogitator jump <handle> [--client C]`: move the user to one session.
+- `cogitator dispatch --name NAME (--repo R ... | --workspace W [--repo R ...]) [--prompt TEXT] [--task TRACKER:ID] [--purpose TEXT] [--dry-run]`: start a new session with a first prompt.
+- `cogitator workspaces create --name NAME --repo R [--repo R ...]`: add a workspace; ask the user first.

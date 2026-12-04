@@ -41,6 +41,7 @@ export default defineConfig({
           { text: 'Connect your agent', link: '/guide/connect' },
           { text: 'Key bindings', link: '/guide/key-bindings' },
           { text: 'tmux integration', link: '/guide/tmux' },
+          { text: 'Overseer', link: '/guide/overseer' },
           { text: 'Configuration', link: '/guide/configuration' },
         ],
       },

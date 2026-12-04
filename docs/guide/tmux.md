@@ -17,7 +17,7 @@ cogitator tmux install
 ```
 
 This writes a cogitator-owned file (`tmux.conf` in cogitator's config dir, typically
-`~/.config/cogitator/tmux.conf`) with the two key bindings, and adds one
+`~/.config/cogitator/tmux.conf`) with the three key bindings, and adds one
 `source-file -q` line to your tmux config. It is idempotent, and the bindings are live
 immediately in a running tmux server. The bindings use the absolute path of the cogitator
 binary, so tmux's `PATH` does not matter.
@@ -30,6 +30,7 @@ Your tmux config is found in tmux's lookup order (`~/.tmux.conf`,
 | ------------------ | ------------------- | --------------------------------------------------------- |
 | `--next-key KEY`   | `Space`             | prefix key that jumps to the next agent needing attention |
 | `--pick-key KEY`   | `a`                 | prefix key that opens the agent picker                    |
+| `--overseer-key KEY` | the key of the last install, else `O` | prefix key that jumps to the [overseer](/guide/overseer) |
 | `--config PATH`    | tmux's lookup order | tmux config file to edit                                  |
 | `--binary PATH`    | `PATH` lookup, then this executable | cogitator binary to bind                  |
 | `--dry-run`        | off                 | print the changes without writing anything                |
@@ -88,6 +89,9 @@ bind Space run-shell -b 'cogitator next --client "#{client_name}" --window "#{wi
 
 # prefix + a: popup list of all agents
 bind a display-popup -E -w 70% -h 60% -b rounded -T ' agents ' "cogitator pick --client '#{client_name}'"
+
+# prefix + O: jump to the overseer session
+bind O run-shell -b 'cogitator overseer --client "#{client_name}"'
 ```
 
 ## next: jump to what needs you

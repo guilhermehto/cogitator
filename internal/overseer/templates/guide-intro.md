@@ -2,7 +2,7 @@
 
 cogitator keeps a record of each coding-agent session on this machine: what the session is
 for, where it runs, and its last prompts. Use the commands below to answer questions about
-the sessions and to move the user to one.
+the sessions, to move the user to one, and to start a new one.
 
 ## Rules
 
@@ -16,4 +16,5 @@ the sessions and to move the user to one.
 - A handle is `<harness>:<session-id>` or an absolute directory. Copy it from the `handle`
   of a row. Do not shorten it and do not guess it.
 - The commands that read (`sessions list`, `sessions search`, `sessions show`, `standup`)
-  also answer when the TUI is closed. `sessions link` and `jump` need the running TUI.
+  also answer when the TUI is closed. `sessions link`, `jump`, `dispatch` and
+  `workspaces create` need the running TUI.

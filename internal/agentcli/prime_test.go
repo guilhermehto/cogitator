@@ -152,8 +152,13 @@ func TestPrime_ShowsEachLiveSessionOnOneLineInTheOrderOfTheFeed(t *testing.T) {
 	if before != wantBefore {
 		t.Errorf("text before the data block = %q, want %q", before, wantBefore)
 	}
-	if !strings.Contains(after, "- `cogitator standup [--all]`: ") || !strings.HasSuffix(after, "Run `cogitator guide` before your first command.\n") {
-		t.Errorf("text after the data block = %q, want one line for each command, then the guide", after)
+	for _, command := range []string{"- `cogitator standup [--all]`: ", "- `cogitator dispatch --name NAME ", "- `cogitator workspaces create --name NAME "} {
+		if !strings.Contains(after, command) {
+			t.Errorf("text after the data block = %q, want the line of the command %q", after, command)
+		}
+	}
+	if !strings.HasSuffix(after, "Run `cogitator guide` before your first command.\n") {
+		t.Errorf("text after the data block = %q, want the guide after the commands", after)
 	}
 }
 
