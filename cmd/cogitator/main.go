@@ -86,6 +86,7 @@ func subcommands() []subcommand {
 		{"sessions", runSessionsCommand},
 		{"standup", runStandupCommand},
 		{"jump", runJumpCommand},
+		{"dispatch", runDispatchCommand},
 		{"overseer", runOverseerCommand},
 		{"guide", runGuideCommand},
 	}
@@ -771,6 +772,12 @@ func runStandupCommand(args []string) {
 // one JSON document. Its exit code is the class of the outcome.
 func runJumpCommand(args []string) {
 	os.Exit(agentcli.New(os.Stdout, os.Stderr).Jump(context.Background(), args))
+}
+
+// runDispatchCommand starts a new session through the running TUI and
+// answers with one JSON document. Its exit code is the class of the outcome.
+func runDispatchCommand(args []string) {
+	os.Exit(agentcli.New(os.Stdout, os.Stderr).Dispatch(context.Background(), os.Stdin, args))
 }
 
 // runGuideCommand prints the guide for an agent, as markdown, from this

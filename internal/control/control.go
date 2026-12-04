@@ -43,6 +43,8 @@ type Options struct {
 	// Actions is the action queue of the TUI. With no queue, each operation
 	// that moves the focus fails.
 	Actions chan<- agentfeed.Action
+	// Dispatch holds the seams of the operation dispatch.
+	Dispatch DispatchOptions
 }
 
 // Service runs the write operations. Its methods are safe for concurrent
@@ -52,6 +54,8 @@ type Service struct {
 	records records.Reader
 	live    func() []records.LiveSession
 	actions chan<- agentfeed.Action
+
+	dispatcher *dispatcher
 
 	// writes lets one operation at a time read the records and then change
 	// them, so a rule that it checked still holds when it writes.
@@ -67,7 +71,13 @@ func New(opts Options) *Service {
 		live = func() []records.LiveSession { return nil }
 	}
 
-	return &Service{writer: opts.Writer, records: opts.Records, live: live, actions: opts.Actions}
+	return &Service{
+		writer:     opts.Writer,
+		records:    opts.Records,
+		live:       live,
+		actions:    opts.Actions,
+		dispatcher: newDispatcher(opts),
+	}
 }
 
 // Call runs the operation op with args. client is the multiplexer client that
@@ -78,6 +88,8 @@ func (s *Service) Call(ctx context.Context, op string, args json.RawMessage, cli
 		return s.link(ctx, args)
 	case OpJump:
 		return s.jump(ctx, args, client)
+	case OpDispatch:
+		return s.dispatcher.call(ctx, args)
 	}
 	return nil, agentfeed.UnknownOp(op)
 }
@@ -85,9 +97,7 @@ func (s *Service) Call(ctx context.Context, op string, args json.RawMessage, cli
 // sessions returns the records joined with the sessions that run now.
 func (s *Service) sessions() (records.Sessions, *agentfeed.OpError) {
 	if s.writer == nil || s.records == nil {
-		failed := agentfeed.NewOpError(CodeInternal, agentfeed.ClassFailed, "this cogitator runs with no session records")
-		failed.Hint = "the log of cogitator tells why"
-		return records.Sessions{}, failed
+		return records.Sessions{}, noRecords()
 	}
 
 	sessions, err := records.LoadSessions(s.records, s.live())
@@ -95,6 +105,14 @@ func (s *Service) sessions() (records.Sessions, *agentfeed.OpError) {
 		return records.Sessions{}, agentfeed.NewOpError(CodeInternal, agentfeed.ClassFailed, "cannot read the session records: "+err.Error())
 	}
 	return sessions, nil
+}
+
+// noRecords is the error of an operation on the session records in a TUI
+// that has none.
+func noRecords() *agentfeed.OpError {
+	failed := agentfeed.NewOpError(CodeInternal, agentfeed.ClassFailed, "this cogitator runs with no session records")
+	failed.Hint = "the log of cogitator tells why"
+	return failed
 }
 
 func badArgs(message string) *agentfeed.OpError {

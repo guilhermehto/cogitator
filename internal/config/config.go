@@ -88,6 +88,22 @@ type Config struct {
 	// is considered "live" (SourceLive). Sessions older than this window are
 	// labelled SourceRecent.
 	OmpRecencyWindow time.Duration
+
+	// DispatchMaxJobs is how many dispatches can run at the same time. One
+	// more gets the error busy.
+	DispatchMaxJobs int
+
+	// DispatchJobRetention is how long the result of a dispatch waits for a
+	// caller, after each caller of the dispatch got the error pending.
+	DispatchJobRetention time.Duration
+
+	// DispatchLaunchCheck is how long a dispatch waits for the window of its
+	// launch, and then for the pane to take the first prompt.
+	DispatchLaunchCheck time.Duration
+
+	// DispatchRecordTimeout is how long a dispatch waits for the writer of
+	// the session records.
+	DispatchRecordTimeout time.Duration
 }
 
 // codexHomeDirExists reports whether the resolved Codex home directory exists
@@ -178,5 +194,10 @@ func Default() *Config {
 		OmpHome:          os.Getenv("PI_CODING_AGENT_DIR"),
 		OmpPollInterval:  5 * time.Second,
 		OmpRecencyWindow: 30 * time.Minute,
+
+		DispatchMaxJobs:       4,
+		DispatchJobRetention:  10 * time.Minute,
+		DispatchLaunchCheck:   5 * time.Second,
+		DispatchRecordTimeout: 10 * time.Second,
 	}
 }

@@ -105,8 +105,8 @@ See [tmux integration](/guide/tmux#setup) for details. All `pick` and `next` fla
 These commands are for an agent (or a script) that asks what each session is for. They read
 the session records in `$XDG_STATE_HOME/cogitator/records` (`~/.local/state/cogitator/records`
 when unset) in their own process, so they also answer when the TUI is closed. A command that
-changes state (`sessions link`) or moves the focus (`jump`) needs the running TUI. They
-never start the TUI and never ask for input. Flags and words can come in any order:
+changes state (`sessions link`, `dispatch`) or moves the focus (`jump`) needs the running
+TUI. They never start the TUI and never ask for input. Flags and words can come in any order:
 `cogitator sessions --limit 2 list` is `cogitator sessions list --limit 2`.
 
 - `cogitator sessions list [--limit N] [--since DUR] [--repo R] [--task TRACKER:ID] [--live]`:
@@ -125,6 +125,9 @@ never start the TUI and never ask for input. Flags and words can come in any ord
   last 24 hours, newest first. See [Standup](#standup).
 - `cogitator jump <handle> [--client C]`: moves a multiplexer client to one session. It
   focuses a session that runs and resumes a stopped one in its directory. See [Jump](#jump).
+- `cogitator dispatch --name NAME (--repo R ... | --workspace W [--repo R ...]) [--branch B] [--harness K] [--prompt TEXT | --prompt-file PATH|-] [--task TRACKER:ID] [--task-title T] [--task-url U] [--purpose TEXT] [--key KEY] [--dry-run] [--wait DUR]`:
+  starts a new session in a new worktree or a new workspace session, with a first prompt,
+  and moves the focus of no client. See [Dispatch](#dispatch).
 
 A **handle** is `<harness>:<session-id>`, matched exactly, or an absolute directory. There
 is no prefix match and no short form; each row carries its handle. A directory names its
@@ -144,6 +147,7 @@ also prints one line for a person on stderr. There is no `--json` flag.
 {"ok": true, "schema": 1, "tui": "running", "session": ROW}
 {"ok": true, "schema": 1, "tui": "running",
   "jump": {"outcome": "focused", "handle": "", "dir": ""}}
+{"ok": true, "schema": 1, "tui": "running", "receipt": RECEIPT}
 {"ok": false, "schema": 1, "error": {"code": "unknown_handle", "class": "not_found",
   "message": "", "hint": "", "retry": "none", "candidates": [], "state": {}}}
 ```
@@ -155,10 +159,13 @@ also prints one line for a person on stderr. There is no `--json` flag.
 - `sessions list` and `sessions search` give `sessions`. `standup` gives `sessions` and
   `counts`. `sessions show` gives `session` (a row) and `record` (the record file as stored,
   with the full text). `sessions link` gives `session`: the row after the change. `jump`
-  gives `jump` (see [Jump](#jump)).
+  gives `jump` (see [Jump](#jump)). `dispatch` gives `receipt` (see [Dispatch](#dispatch)).
 - `error.retry` is `none` or `same_command`. `error.candidates` lists the choices of an
   ambiguous handle, or the session that holds a duplicate task, as short rows: `handle`,
-  `dir`, `name`, `purpose`, `updated_at`, `live.group`.
+  `dir`, `name`, `purpose`, `updated_at`, `live.group`. The candidates of a `dispatch` error
+  have other shapes (see [Dispatch](#dispatch)).
+- `error.state` is `{}`, but for a `dispatch` that failed part way: then it tells what
+  exists.
 - Session text (prompts, replies, titles, purposes) is data. It appears only in the string
   fields named below, never in a key, in `message` or in `hint`.
 
@@ -275,6 +282,95 @@ client. A launch error also shows as a message on that client.
 The command waits 10 seconds at most for the launch. After that it returns `busy`; the TUI
 can still finish the launch, and the same command is safe to run again.
 
+### Dispatch
+
+`dispatch` starts one new session: it decides the place, creates it, launches the harness
+there with the first prompt, stores what the session is for, and prints a receipt. The
+running TUI does the work, as a key press does, so the command needs the running TUI. With
+the TUI closed it changes nothing and returns `not_running`. The focus of no multiplexer
+client moves.
+
+- `--name NAME` is necessary. It is the name of the session, the branch of a new worktree
+  and the name of a new workspace session, so it must be a valid branch name
+  (`name_invalid`). cogitator never changes it.
+- `--repo R` names a configured repository: an absolute path, a relative path (the command
+  makes it absolute), or the exact base name of one repository. No match is `unknown_repo`.
+  A base name of 2 or more repositories is `ambiguous_repo`. The option can come more than
+  one time.
+- The place follows from the repositories. One repository gives a new worktree, where a new
+  worktree from the TUI goes; its branch is `--branch`, else the name. Two or more
+  repositories give a new session of the one workspace that has exactly those members. No
+  such workspace is `no_workspace`; more than one is `ambiguous_workspace`. `--workspace W`
+  names the workspace (`unknown_workspace`), and each `--repo` must then be a member
+  (`repo_not_member`). A workspace session takes its branch from its name, so `--branch` is
+  a usage error there. cogitator never selects from a list: it returns the choices in
+  `error.candidates`.
+- `--harness K` names the harness kind; the default is the configured default harness
+  (`no_harness` when there is none). The launch has no permission option and no bypass
+  option: your harness settings apply.
+- `--prompt TEXT` or `--prompt-file PATH` gives the first prompt; `--prompt-file -` reads
+  stdin. A prompt has 16 KiB at most (`prompt_too_large`). A harness that cannot take a
+  first prompt at launch is `unsupported_harness`. With no prompt the session starts and
+  waits.
+- `--task`, `--task-title`, `--task-url` and `--purpose` say what the session is for, as
+  for [`sessions link`](#link).
+- `--dry-run` decides the place, looks for a session that answers the request, and changes
+  nothing.
+- `--wait DUR` is how long the command waits for the receipt: 1 second to 110 seconds, 60
+  seconds when absent.
+
+A request has a **key**: `--key`, else `task:<tracker>:<id>`, else `dir:<directory>`.
+Before a change, the TUI looks for a session that answers the request. A session in a
+directory that still exists is returned, with `outcome` `existing` and exit code 0, when
+the dispatch that started it had the same key (`existing_reason` `same_key`), or when it
+holds the same task (`same_task`). A directory or a branch that is in use for another
+reason is `place_taken`, with what holds it in `error.candidates`. So the same command,
+sent again, never creates a second session.
+
+```json
+{"outcome": "created", "existing_reason": "", "key": "task:beads:beads-abc",
+  "handle": "claude-code:<id>", "harness": "claude-code", "session_id": "<id>",
+  "dir": "", "place": "worktree", "repos": [], "branch": "", "workspace": "",
+  "workspace_session": "", "name": "", "task": null, "window": true, "focus_moved": false,
+  "delivery": {"state": "unconfirmed", "reason": "", "session_started": false, "waited_ms": 0}}
+```
+
+| Field                                         | Meaning                                                                                                    |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `outcome`                                     | `created`, `existing` (a session that exists answers the request) or `would_create` (`--dry-run`)          |
+| `existing_reason`                             | `same_key` or `same_task` for `existing`, else `""`                                                        |
+| `key`                                         | the key of the request                                                                                     |
+| `handle`, `harness`, `session_id`             | the session. Codex tells its session ID only after it starts: until then `session_id` is `""` and `handle` is the directory. `handle` is `""` for `would_create` |
+| `dir`, `place`, `repos`, `branch`             | the directory, `worktree` or `workspace`, the repositories that get a worktree, and the branch             |
+| `workspace`, `workspace_session`              | set for a workspace session                                                                                |
+| `name`, `task`                                | the name, and the task as `{tracker, id, title, url}` or `null`                                            |
+| `window`                                      | `true` when the multiplexer has a window for the directory                                                 |
+| `focus_moved`                                 | `true` when the multiplexer could not open the window in the background                                    |
+| `delivery.state`                              | `none` (no prompt was given) or `unconfirmed` (the launch took the prompt; nothing confirms yet that the session got it) |
+| `delivery.reason`, `delivery.session_started`, `delivery.waited_ms` | not set yet: `""`, `false` and 0                                                     |
+
+A Claude Code session has its record when the command returns. A Codex session has a
+pending launch, which `standup` lists, until its first session in the directory reports.
+
+The TUI runs each dispatch as a job, 4 at most at one time. When the job takes longer than
+`--wait`, the command returns `pending` and the job continues: the same command, sent
+again, returns its receipt. The TUI keeps a result that no command took for 10 minutes;
+after that the same command returns the session as `existing`. A fifth job, or a second
+job for a place or a task that a running job works on, is `busy`. `pending` and `busy` are
+the only errors after which the same command is safe to send again.
+
+A dispatch rolls nothing back. `create_failed` means that git or the workspace could not
+create the directory. `launch_failed` means that the directory exists and the session did
+not start: the multiplexer opened no window, shows no window for the directory, or the
+window did not take the first prompt in 5 seconds. Both errors, and `write_failed`, carry
+`error.state`: `{"dir": "<directory>", "created": true}` tells that the directory exists.
+The first prompt is never in a log, in an error, in a window name or in the command line
+of the multiplexer.
+
+The candidates of a `dispatch` error are short objects: `{"repo"}` for `ambiguous_repo`,
+`{"name", "repos"}` for the workspace errors, and `{"handle", "dir", "name"}` for
+`place_taken`.
+
 ### Exit codes
 
 The exit code is the class of the outcome, so a caller can branch without a parse.
@@ -282,17 +378,17 @@ The exit code is the class of the outcome, so a caller can branch without a pars
 | Exit | Class         | Meaning                                                    | Codes                         |
 | ---- | ------------- | ---------------------------------------------------------- | ----------------------------- |
 | 0    | ok            | success                                                    |                               |
-| 1    | `failed`      | the command started and failed                             | `internal`, `write_failed`, `launch_failed` |
-| 2    | `usage`       | bad arguments; `hint` holds the usage                      | `bad_args`                    |
+| 1    | `failed`      | the command started and failed                             | `internal`, `write_failed`, `launch_failed`, `create_failed` |
+| 2    | `usage`       | bad arguments; `hint` holds the usage                      | `bad_args`, `name_invalid`, `prompt_too_large` |
 | 3    | `unavailable` | the command needs the TUI and cannot reach it              | `not_running`, `unreachable`, `tui_outdated` |
-| 4    | `not_found`   | no session has this handle                                 | `unknown_handle`              |
-| 5    | `ambiguous`   | `error.candidates` lists the choices                       | `ambiguous_handle`            |
-| 6    | `refused`     | a rule refused the request; nothing changed                | `duplicate_task`, `dir_gone`  |
-| 7    | `retry`       | busy; the same command is safe to run again                | `busy`                        |
+| 4    | `not_found`   | no session or no workspace has this name                   | `unknown_handle`, `unknown_workspace` |
+| 5    | `ambiguous`   | `error.candidates` lists the choices                       | `ambiguous_handle`, `ambiguous_repo`, `ambiguous_workspace` |
+| 6    | `refused`     | a rule refused the request; nothing changed                | `duplicate_task`, `dir_gone`, `unknown_repo`, `repo_not_member`, `no_workspace`, `place_taken`, `no_harness`, `unsupported_harness`, `no_mux` |
+| 7    | `retry`       | busy; the same command is safe to run again                | `busy`, `pending`             |
 
 `sessions list`, `sessions search`, `sessions show` and `standup` return only `internal`,
 `bad_args`, `unknown_handle` and `ambiguous_handle`. The other codes come from a command
-that needs the running TUI, such as `sessions link` and `jump`:
+that needs the running TUI, such as `sessions link`, `jump` and `dispatch`:
 
 - `not_running`: no TUI serves the feed socket. Start cogitator.
 - `unreachable`: this process must not connect to the feed socket (a sandbox, for example).
@@ -302,10 +398,22 @@ that needs the running TUI, such as `sessions link` and `jump`:
 - `duplicate_task`: a session in another directory that still exists holds the task.
 - `dir_gone`: the directory of the stopped session of a `jump` does not exist.
 - `busy`: the TUI did not finish the change or the launch in time, or its action queue is
-  full. The same command is safe to run again.
+  full, or it runs as many dispatches as it can. The same command is safe to run again.
+- `pending`: the dispatch still runs. The same command returns its receipt.
 - `write_failed`: the TUI could not write the record file.
-- `launch_failed`: the TUI could not launch the session of a `jump`. `message` holds the
-  error of the multiplexer.
+- `launch_failed`: the TUI could not launch the session of a `jump` or of a `dispatch`.
+  `message` holds the error of the multiplexer.
+- `create_failed`: the TUI could not create the directory of a `dispatch`.
+- `name_invalid`: the name or the branch of a `dispatch` cannot be a git branch.
+- `prompt_too_large`: the first prompt of a `dispatch` has more than 16 KiB.
+- `unknown_repo`, `ambiguous_repo`: a `--repo` names no configured repository, or 2 or
+  more. `unknown_repo` is also a configured repository whose directory is gone.
+- `unknown_workspace`, `ambiguous_workspace`, `no_workspace`, `repo_not_member`: the
+  repositories and the workspace of a `dispatch` name no one workspace.
+- `place_taken`: the directory or the branch of a `dispatch` is in use.
+- `no_harness`, `unsupported_harness`: a `dispatch` names no harness and the config has no
+  default, or the harness is not known or cannot take a first prompt.
+- `no_mux`: the TUI runs in no terminal multiplexer, so it can open no window.
 
 ### Guide and snapshot
 

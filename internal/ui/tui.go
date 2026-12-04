@@ -124,7 +124,19 @@ func RunTUI(cfg *config.Config, logger *slog.Logger, version string, bellEnabled
 	m.places = places
 	m.selfPaneID = m.mux.SelfPaneID()
 	feedSocket := agentfeed.SocketPath()
-	feedHolder, feedActions, stopFeed := startControlFeed(ctx, feedSocket, sessionRecords, logger)
+	// A dispatch creates and launches as a key of the TUI does, so it gets the
+	// seams of the model, the roster recorder and the snapshot publisher.
+	dispatch := control.DispatchOptions{
+		Backend:    m.mux,
+		Git:        m.gitOp,
+		Harnesses:  m.harnOp,
+		Workspaces: wsStore,
+		Upserts:    rec.Upserts,
+		Republish:  store.Republish,
+		Limits:     cfg,
+		Logger:     logger,
+	}
+	feedHolder, feedActions, stopFeed := startControlFeed(ctx, feedSocket, sessionRecords, dispatch, logger)
 	defer stopFeed()
 	if feedHolder != nil {
 		m.attachFeed(feedHolder, feedActions, m.mux.ListPanes)
@@ -161,17 +173,19 @@ func RunTUI(cfg *config.Config, logger *slog.Logger, version string, bellEnabled
 // startControlFeed is startAgentFeed for the TUI that runs: its feed also
 // answers the write operations, on the session records in sessionRecords. A
 // nil sessionRecords gives operations that report that the TUI has no
-// records.
-func startControlFeed(ctx context.Context, sockPath string, sessionRecords *records.Store, logger *slog.Logger) (holder *agentfeed.Holder, actions <-chan agentfeed.Action, cleanup func()) {
+// records. dispatch holds the seams of the operation dispatch, without the
+// record store.
+func startControlFeed(ctx context.Context, sockPath string, sessionRecords *records.Store, dispatch control.DispatchOptions, logger *slog.Logger) (holder *agentfeed.Holder, actions <-chan agentfeed.Action, cleanup func()) {
 	queue := make(chan agentfeed.Action, feedActionQueueSize)
 	feedHolder := &agentfeed.Holder{}
 
 	// A nil *records.Store in an interface field is not a nil interface, so
 	// the store goes into the options only when there is one.
-	ops := control.Options{Live: feedHolder.LiveSessions, Actions: queue}
+	ops := control.Options{Live: feedHolder.LiveSessions, Actions: queue, Dispatch: dispatch}
 	if sessionRecords != nil {
 		ops.Writer = sessionRecords
 		ops.Records = sessionRecords
+		ops.Dispatch.Launches = sessionRecords
 	}
 
 	stop, err := agentfeed.ServeWith(ctx, sockPath, feedHolder, queue, control.New(ops), logger)

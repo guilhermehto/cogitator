@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // TestCodexEnabled verifies that CodexEnabled is derived purely from whether
@@ -190,5 +191,21 @@ func TestDefault_OmpHome_Unset(t *testing.T) {
 	cfg := Default()
 	if cfg.OmpHome != "" {
 		t.Errorf("OmpHome = %q, want empty string when PI_CODING_AGENT_DIR unset", cfg.OmpHome)
+	}
+}
+
+// The CLI reference documents these limits, and the launch wrapper has to
+// take the first prompt inside the launch check.
+func TestDefault_DispatchLimits(t *testing.T) {
+	cfg := Default()
+
+	if cfg.DispatchMaxJobs != 4 || cfg.DispatchJobRetention != 10*time.Minute {
+		t.Errorf("dispatch jobs = %d, retention = %v, want 4 jobs and 10 minutes", cfg.DispatchMaxJobs, cfg.DispatchJobRetention)
+	}
+	if cfg.DispatchLaunchCheck != 5*time.Second {
+		t.Errorf("DispatchLaunchCheck = %v, want 5 seconds", cfg.DispatchLaunchCheck)
+	}
+	if cfg.DispatchRecordTimeout <= 0 {
+		t.Errorf("DispatchRecordTimeout = %v, want a time above zero", cfg.DispatchRecordTimeout)
 	}
 }
