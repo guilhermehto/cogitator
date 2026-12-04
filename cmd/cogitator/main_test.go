@@ -81,6 +81,39 @@ func TestRefusesUnknownCommandWithoutStartingTUI(t *testing.T) {
 	}
 }
 
+func TestRefusesWordAfterFlagWithoutStartingTUI(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		word string
+	}{
+		{name: "unknown word", args: []string{"--bell", "sesions"}, word: "sesions"},
+		{name: "subcommand name", args: []string{"--bell", "pick"}, word: "pick"},
+		{name: "after a flag value", args: []string{"--log-level", "debug", "sesions"}, word: "sesions"},
+		{name: "after a one-shot flag", args: []string{"--status", "sesions"}, word: "sesions"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, calls, out := newTestProgram(t, true)
+
+			code := p.run(tt.args)
+
+			if code != 2 {
+				t.Errorf("exit code = %d, want 2", code)
+			}
+			if calls.tui != 0 || calls.status != 0 || calls.demo != 0 {
+				t.Errorf("calls = %+v, want no entry point", *calls)
+			}
+
+			stderr := out.stderr.String()
+			if !strings.Contains(stderr, "unknown command "+tt.word) || !strings.Contains(stderr, "subcommands: pick, next, agents") {
+				t.Errorf("stderr = %q, want the unknown command and the subcommands", stderr)
+			}
+		})
+	}
+}
+
 func TestRunsKnownSubcommandWithItsArguments(t *testing.T) {
 	p, calls, _ := newTestProgram(t, false)
 	p.subcommands = []subcommand{{"pick", func(args []string) {

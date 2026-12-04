@@ -136,6 +136,12 @@ func (p program) run(args []string) int {
 		return exitUsage
 	}
 
+	// A word after a flag is not a subcommand: only the first word routes.
+	// Refuse it here, or it falls through to the TUI and evicts the running one.
+	if flags.NArg() > 0 {
+		return p.refuseUnknownCommand(flags.Arg(0))
+	}
+
 	if *showVersion {
 		fmt.Fprintln(p.stdout, versionLine())
 		return exitOK
@@ -194,7 +200,11 @@ func (p program) runSubcommand(name string, args []string) int {
 		}
 	}
 
-	fmt.Fprintf(p.stderr, "unknown command %s\n%s\n", name, p.subcommandList())
+	return p.refuseUnknownCommand(name)
+}
+
+func (p program) refuseUnknownCommand(word string) int {
+	fmt.Fprintf(p.stderr, "unknown command %s\n%s\n", word, p.subcommandList())
 
 	return exitUsage
 }
