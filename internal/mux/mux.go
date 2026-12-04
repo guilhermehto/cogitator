@@ -106,3 +106,11 @@ type Badger interface {
 	ReadGlobalOptions(names []string) (map[string]string, error)
 	ApplyOptions(writes []OptionWrite) error
 }
+
+// BackgroundLauncher is the optional capability of opening a window that
+// takes the focus of no client. EnsureWindowBackground is EnsureWindow in
+// every other respect. A new session never takes a client, so the capability
+// changes window mode only.
+type BackgroundLauncher interface {
+	EnsureWindowBackground(dir, name string, argv []string, mode LaunchMode) (Target, error)
+}

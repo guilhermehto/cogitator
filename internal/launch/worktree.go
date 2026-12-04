@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 
 	"github.com/guilhermehto/cogitator/internal/git"
+	"github.com/guilhermehto/cogitator/internal/harness"
 	"github.com/guilhermehto/cogitator/internal/mux"
 	"github.com/guilhermehto/cogitator/internal/pathnorm"
 )
@@ -26,15 +27,32 @@ type WorktreeRequest struct {
 	// FromRemote fetches Branch from origin and checks it out; otherwise a
 	// fresh branch is created off the current HEAD.
 	FromRemote bool
+	// Background is Options.Focus inverted, so the zero value selects the new
+	// window as a create from the TUI does.
+	Background bool
+	// Spec is Options.Spec for the session of the new worktree.
+	Spec harness.LaunchSpec
 }
 
 // CreateWorktree creates a git worktree for req.Branch under req.Repo, then
 // launches the harness in a new window and selects it. Result.Dir is the
 // canonical post-create path. A window or select failure returns that path
 // together with the error, because the worktree already exists.
+//
+// With req.Background the window is not selected: no client moves when the
+// backend can avoid that, and Result.FocusMoved tells when it could not.
 func CreateWorktree(backend mux.Backend, gitOps Git, harnesses Harnesses, req WorktreeRequest) (Result, error) {
 	if backend == nil || !backend.Available() {
 		return Result{}, mux.ErrNotAvailable
+	}
+
+	kind := kindOrOpenCode(req.Harness)
+	opts := Options{Mode: req.Mode, Focus: !req.Background, Spec: req.Spec}
+
+	// The harness accepts or refuses a spec whatever the directory is, so a
+	// refused spec leaves no worktree behind.
+	if _, err := newHarnessCommand(worktreeTarget(req, kind, req.Dest), harnesses, opts); err != nil {
+		return Result{}, err
 	}
 
 	addWorktree := worktreeAddFn(gitOps, req.FromRemote)
@@ -43,18 +61,36 @@ func CreateWorktree(backend mux.Backend, gitOps Git, harnesses Harnesses, req Wo
 		return Result{}, err
 	}
 
-	kind := kindOrOpenCode(req.Harness)
 	result := Result{Dir: canonDest, HarnessKind: string(kind)}
-	argv := harnessArgv(harnesses, kind, canonDest, "")
-	windowName := filepath.Base(req.Repo) + "/" + req.Branch
+	target := worktreeTarget(req, kind, canonDest)
 
-	window, err := backend.EnsureWindow(canonDest, windowName, argv, req.Mode)
+	command, err := newHarnessCommand(target, harnesses, opts)
 	if err != nil {
 		return result, err
 	}
-	result.Launched = true
 
-	return selectWindow(backend, result, window, mux.ModeWindow, "")
+	launched, err := command.startInNewWindow(backend, result, target, opts)
+	if err != nil {
+		return launched, err
+	}
+	// A launch reports the harness kind of an override only; a create always
+	// reports its kind.
+	launched.HarnessKind = result.HarnessKind
+
+	if req.Background {
+		return withdrawIfSessionReused(backend, result, launched, req.Mode), nil
+	}
+
+	return selectWindow(backend, launched, launched.Window, mux.ModeWindow, "")
+}
+
+func worktreeTarget(req WorktreeRequest, kind harness.Kind, dir string) Target {
+	return Target{
+		Dir:                  dir,
+		Name:                 filepath.Base(req.Repo) + "/" + req.Branch,
+		Harness:              string(kind),
+		HarnessAuthoritative: true,
+	}
 }
 
 // WorktreeDest returns the canonical destination of the worktree for branch

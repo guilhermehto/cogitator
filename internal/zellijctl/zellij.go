@@ -93,7 +93,10 @@ type Backend struct {
 	Getenv func(string) string
 }
 
-var _ mux.Backend = Backend{}
+var (
+	_ mux.Backend            = Backend{}
+	_ mux.BackgroundLauncher = Backend{}
+)
 
 func (b Backend) runner() Runner {
 	if b.Runner == nil {
@@ -236,6 +239,16 @@ func (b Backend) RelaunchInWindow(t mux.Target, argv []string) error {
 // session, else argv in dir as a new tab of cogitator's session named name
 // (ModeWindow) or as a new session named after name (ModeSession).
 func (b Backend) EnsureWindow(dir, name string, argv []string, mode mux.LaunchMode) (mux.Target, error) {
+	return b.ensureWindow(dir, name, argv, mode, nil)
+}
+
+// EnsureWindowBackground implements mux.BackgroundLauncher: a new tab takes
+// the focus of no client. A new session has no client to begin with.
+func (b Backend) EnsureWindowBackground(dir, name string, argv []string, mode mux.LaunchMode) (mux.Target, error) {
+	return b.ensureWindow(dir, name, argv, mode, []string{"--no-focus"})
+}
+
+func (b Backend) ensureWindow(dir, name string, argv []string, mode mux.LaunchMode, tabOptions []string) (mux.Target, error) {
 	if !b.Available() {
 		return "", mux.ErrNotAvailable
 	}
@@ -259,11 +272,13 @@ func (b Backend) EnsureWindow(dir, name string, argv []string, mode mux.LaunchMo
 	if mode == mux.ModeSession {
 		return b.newSession(canonicalDir, name, argv)
 	}
-	return b.newTab(canonicalDir, name, argv)
+	return b.newTab(canonicalDir, name, argv, tabOptions)
 }
 
-func (b Backend) newTab(canonicalDir, name string, argv []string) (mux.Target, error) {
-	args := []string{"new-tab", "--name", name, "--cwd", canonicalDir, "--"}
+func (b Backend) newTab(canonicalDir, name string, argv, tabOptions []string) (mux.Target, error) {
+	args := []string{"new-tab", "--name", name, "--cwd", canonicalDir}
+	args = append(args, tabOptions...)
+	args = append(args, "--")
 	out, err := b.action(append(args, argv...)...)
 	if err != nil {
 		return "", fmt.Errorf("zellijctl: new-tab %s: %w", name, err)

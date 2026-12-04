@@ -483,6 +483,71 @@ func TestEnsureWindow_WindowModeOpensTabInOwnSession(t *testing.T) {
 	}
 }
 
+func TestEnsureWindowBackground_WindowModeOpensTabWithoutFocus(t *testing.T) {
+	raw, canonical := canonicalTempDir(t)
+	r := &fakeRunner{responses: map[string]string{
+		"list-panes": "[]",
+		"new-tab":    "7\n",
+	}}
+
+	got, err := newBackend(t, r).EnsureWindowBackground(raw, "repo/branch", []string{"sh", "-c", "echo hi"}, mux.ModeWindow)
+	if err != nil {
+		t.Fatalf("EnsureWindowBackground: %v", err)
+	}
+	if want := mux.Target(ownSession(t) + ":7"); got != want {
+		t.Errorf("EnsureWindowBackground = %q, want %q", got, want)
+	}
+
+	want := [][]string{{"action", "new-tab", "--name", "repo/branch", "--cwd", canonical, "--no-focus", "--", "sh", "-c", "echo hi"}}
+	if got := r.mutations(); !reflect.DeepEqual(got, want) {
+		t.Errorf("mutations = %v, want %v", got, want)
+	}
+}
+
+func TestEnsureWindowBackground_SessionModeCreatesASessionAndNoTab(t *testing.T) {
+	raw, _ := canonicalTempDir(t)
+	r := &fakeRunner{
+		responses: map[string]string{"list-sessions": "", "list-panes": "[]"},
+		sessions: map[string]map[string]string{"repo-x": {"list-panes": panesJSON(t,
+			paneFixture{ID: 0, Tab: 0, Command: "/bin/zsh", Cwd: t.TempDir()},
+			paneFixture{ID: 1, Tab: 0, Command: "/bin/sh", Cwd: t.TempDir()},
+		)}},
+	}
+
+	got, err := newBackend(t, r).EnsureWindowBackground(raw, "repo/x", []string{"claude"}, mux.ModeSession)
+	if err != nil {
+		t.Fatalf("EnsureWindowBackground: %v", err)
+	}
+	if got != "repo-x:0" {
+		t.Errorf("EnsureWindowBackground = %q, want repo-x:0", got)
+	}
+
+	if calls := r.callsTo("attach"); len(calls) != 1 {
+		t.Errorf("attach calls = %v, want one detached session", calls)
+	}
+	if calls := r.callsTo("new-tab"); len(calls) != 0 {
+		t.Errorf("new-tab calls = %v, want none", calls)
+	}
+}
+
+func TestEnsureWindowBackground_ReturnsTheExistingTab(t *testing.T) {
+	raw, _ := canonicalTempDir(t)
+	r := &fakeRunner{responses: map[string]string{
+		"list-panes": panesJSON(t, paneFixture{ID: 2, Tab: 5, Command: "claude", Cwd: raw}),
+	}}
+
+	got, err := newBackend(t, r).EnsureWindowBackground(raw, "repo/branch", []string{"claude"}, mux.ModeWindow)
+	if err != nil {
+		t.Fatalf("EnsureWindowBackground: %v", err)
+	}
+	if want := mux.Target(ownSession(t) + ":5"); got != want {
+		t.Errorf("EnsureWindowBackground = %q, want the existing %q", got, want)
+	}
+	if got := r.mutations(); len(got) != 0 {
+		t.Errorf("unexpected mutations: %v", got)
+	}
+}
+
 func TestEnsureWindow_SessionModeCreatesFreeSessionAndRunsHarnessOverShell(t *testing.T) {
 	cases := []struct {
 		name     string
