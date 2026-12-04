@@ -517,7 +517,7 @@ func TestOverseerLaunchResumesTheRosterSessionOfItsFolder(t *testing.T) {
 
 			want := launchTarget{
 				dir: folder, name: "overseer", harness: "claude-code", harnessAuthoritative: true,
-				resumeToken: tt.resumeToken, provider: "claude-code", sessionID: tt.resumeToken,
+				resumeToken: tt.resumeToken, tools: overseerTools, provider: "claude-code", sessionID: tt.resumeToken,
 			}
 			if !ok || target != want {
 				t.Fatalf("launch target = %+v, %v; want %+v", target, ok, want)

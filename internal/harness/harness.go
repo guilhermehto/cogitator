@@ -100,6 +100,14 @@ type LaunchSpec struct {
 	SessionID string
 	// Name is the display name of the session.
 	Name string
+	// Tools are the only built-in tools the session gets; empty keeps the
+	// tools of the harness. A harness that cannot limit its tools ignores it.
+	Tools []string
+}
+
+// IsZero reports whether s asks for a plain launch.
+func (s LaunchSpec) IsZero() bool {
+	return s.Prompt == "" && s.SessionID == "" && s.Name == "" && len(s.Tools) == 0
 }
 
 // PromptLauncher is the optional interface of a harness that starts a new
@@ -132,7 +140,7 @@ var ErrFirstPromptUnsupported = errors.New("harness: no first prompt at launch")
 // cannot take is ErrFirstPromptUnsupported, because a session that silently
 // starts without its prompt looks like a delivered dispatch.
 func NewSessionArgv(h Harness, worktree string, spec LaunchSpec) (argv []string, sessionID string, err error) {
-	if spec == (LaunchSpec{}) {
+	if spec.IsZero() {
 		return h.LaunchArgv(worktree, ""), "", nil
 	}
 
@@ -141,7 +149,7 @@ func NewSessionArgv(h Harness, worktree string, spec LaunchSpec) (argv []string,
 		return nil, "", fmt.Errorf("%w: %s", ErrFirstPromptUnsupported, h.Kind())
 	}
 	if !launchesWithSpec {
-		return h.LaunchArgv(worktree, ""), "", nil
+		return LimitTools(h, h.LaunchArgv(worktree, ""), spec.Tools), "", nil
 	}
 
 	argv, sessionID = launcher.LaunchArgvWith(worktree, spec)
@@ -157,6 +165,26 @@ func appendPrompt(argv []string, prompt string) []string {
 	}
 
 	return append(argv, "--", prompt)
+}
+
+// toolLimiter is implemented by a harness that can start a session with only
+// some of its built-in tools.
+type toolLimiter interface {
+	// limitTools returns argv with the option that leaves the session only
+	// tools. argv has no prompt and tools is not empty.
+	limitTools(argv, tools []string) []string
+}
+
+// LimitTools returns argv, a launch or resume argv of h with no prompt, for a
+// session that has only tools. An empty list keeps the tools of the harness,
+// and a harness that cannot limit its tools returns argv as it is.
+func LimitTools(h Harness, argv, tools []string) []string {
+	limiter, limitsTools := h.(toolLimiter)
+	if len(tools) == 0 || !limitsTools {
+		return argv
+	}
+
+	return limiter.limitTools(argv, tools)
 }
 
 // launchResumer is implemented by a harness whose launch argv fixes the

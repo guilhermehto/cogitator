@@ -32,6 +32,10 @@ type Target struct {
 	// SessionDir is the directory that the session of ResumeToken ran in, when
 	// that is not Dir. Empty means the session ran in Dir.
 	SessionDir string
+	// Tools are the only built-in tools of each session of the target, new or
+	// resumed; empty keeps the tools of the harness. A harness that cannot
+	// limit its tools ignores it.
+	Tools []string
 }
 
 // Options controls how a launch selects its window.
@@ -109,7 +113,7 @@ type harnessCommand struct {
 }
 
 func newHarnessCommand(target Target, harnesses Harnesses, opts Options) (harnessCommand, error) {
-	if opts.Spec == (harness.LaunchSpec{}) {
+	if opts.Spec.IsZero() {
 		argv, overrideKind := Argv(target, harnesses, opts.DefaultKind)
 		return harnessCommand{argv: argv, overrideKind: overrideKind}, nil
 	}
@@ -119,7 +123,7 @@ func newHarnessCommand(target Target, harnesses Harnesses, opts Options) (harnes
 		return harnessCommand{}, ErrSpecNeedsNewSession
 	}
 
-	argv, sessionID, err := newSessionArgv(harnesses, kind, target.Dir, opts.Spec)
+	argv, sessionID, err := newSessionArgv(harnesses, kind, target.Dir, specWithin(target, opts.Spec))
 	if err != nil {
 		return harnessCommand{}, err
 	}
@@ -138,6 +142,16 @@ func newHarnessCommand(target Target, harnesses Harnesses, opts Options) (harnes
 	command.argv, command.prompt = argv[:last], argv[last]
 
 	return command, nil
+}
+
+// specWithin returns spec with the tool limit of target. The limit of the
+// target wins, so a spec cannot give a session more tools than its target has.
+func specWithin(target Target, spec harness.LaunchSpec) harness.LaunchSpec {
+	if len(target.Tools) > 0 {
+		spec.Tools = target.Tools
+	}
+
+	return spec
 }
 
 // start runs the command in the pane that open creates or revives, and
@@ -232,7 +246,7 @@ func harnessArgv(harnesses Harnesses, kind harness.Kind, target Target, token ha
 	if harnesses != nil {
 		if h, err := harnesses.Get(kind); err == nil {
 			if argv := launchOrResumeArgv(h, target, token); len(argv) > 0 {
-				return argv
+				return harness.LimitTools(h, argv, target.Tools)
 			}
 		}
 	}

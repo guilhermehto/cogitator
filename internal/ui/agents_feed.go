@@ -326,6 +326,12 @@ func (m model) sessionLaunchTarget(session agentfeed.Target) launchTarget {
 	return target
 }
 
+// overseerTools are the built-in tools of the overseer session; none of them
+// is an edit tool. The launch option holds on a machine with managed
+// permission rules, where Claude Code ignores the deny list of the overseer
+// folder.
+const overseerTools = "Bash Read Glob Grep Skill"
+
 // overseerLaunchTarget starts the overseer in its folder, or resumes the
 // session the roster last saw there. Its harness is fixed, so a configured
 // default harness never replaces it.
@@ -336,6 +342,7 @@ func overseerLaunchTarget(overseer agents.Overseer, agent agents.Agent) launchTa
 		harness:              overseer.Harness,
 		harnessAuthoritative: true,
 		resumeToken:          overseer.ResumeSessionID,
+		tools:                overseerTools,
 		provider:             fallbackProvider(agent.Provider, agent.Harness),
 		sessionID:            agent.SessionID,
 	}

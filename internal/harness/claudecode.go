@@ -3,6 +3,8 @@ package harness
 import (
 	"crypto/rand"
 	"fmt"
+	"slices"
+	"strings"
 )
 
 // claudeCodeHarness implements Harness for the Claude Code CLI coding agent.
@@ -21,6 +23,9 @@ import (
 //     (testdata/launch/README.md). It works once for each session ID: after
 //     the transcript exists the same argv fails with "already in use", so a
 //     later start must use --resume.
+//   - Session with only some built-in tools (LaunchSpec.Tools, LimitTools):
+//     "--tools <comma list>" behind the other options of a launch or a resume
+//     (claude --help; internal/overseer/testdata/profile/README.md).
 //
 // Note: a compacted or deleted session UUID passed to --resume may error rather
 // than fall back to a fresh session — a known limitation matching codex's
@@ -63,12 +68,16 @@ func (claudeCodeHarness) LaunchArgv(_ string, token ResumeToken) []string {
 	return []string{"claude"}
 }
 
-const claudeSessionIDFlag = "--session-id"
+const (
+	claudeSessionIDFlag = "--session-id"
+	claudeNameFlag      = "--name"
+	claudeToolsFlag     = "--tools"
+)
 
 // LaunchArgvWith returns the argv that starts a new Claude Code session with
-// the session ID, name and first prompt of spec. A spec with no session ID
-// gets a random UUID v4, which Claude Code requires as the ID format.
-func (claudeCodeHarness) LaunchArgvWith(_ string, spec LaunchSpec) (argv []string, sessionID string) {
+// the session ID, name, tools and first prompt of spec. A spec with no session
+// ID gets a random UUID v4, which Claude Code requires as the ID format.
+func (h claudeCodeHarness) LaunchArgvWith(_ string, spec LaunchSpec) (argv []string, sessionID string) {
 	sessionID = spec.SessionID
 	if sessionID == "" {
 		sessionID = newUUIDv4()
@@ -76,18 +85,40 @@ func (claudeCodeHarness) LaunchArgvWith(_ string, spec LaunchSpec) (argv []strin
 
 	argv = []string{"claude", claudeSessionIDFlag, sessionID}
 	if spec.Name != "" {
-		argv = append(argv, "--name", spec.Name)
+		argv = append(argv, claudeNameFlag, spec.Name)
 	}
+	argv = LimitTools(h, argv, spec.Tools)
 
 	return appendPrompt(argv, spec.Prompt), sessionID
 }
 
+// limitTools puts the option last. It takes any number of values, and there
+// only the end of argv or the "--" of a prompt can follow it.
+func (claudeCodeHarness) limitTools(argv, tools []string) []string {
+	return append(slices.Clip(argv), claudeToolsFlag, strings.Join(tools, ","))
+}
+
+// resumeArgv keeps the tool limit of launchArgv: a resume without it gives the
+// session the tools that its launch took away.
 func (h claudeCodeHarness) resumeArgv(launchArgv []string) (argv []string, ok bool) {
 	if len(launchArgv) < 3 || launchArgv[0] != "claude" || launchArgv[1] != claudeSessionIDFlag {
 		return nil, false
 	}
 
-	return h.LaunchArgv("", launchArgv[2]), true
+	return LimitTools(h, h.LaunchArgv("", launchArgv[2]), claudeLaunchTools(launchArgv[3:])), true
+}
+
+// claudeLaunchTools returns the tool limit in options, the part of a
+// LaunchArgvWith argv behind the session ID.
+func claudeLaunchTools(options []string) []string {
+	if len(options) >= 2 && options[0] == claudeNameFlag {
+		options = options[2:]
+	}
+	if len(options) < 2 || options[0] != claudeToolsFlag {
+		return nil
+	}
+
+	return strings.Split(options[1], ",")
 }
 
 func newUUIDv4() string {

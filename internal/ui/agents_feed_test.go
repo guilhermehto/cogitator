@@ -19,6 +19,7 @@ import (
 	"github.com/guilhermehto/cogitator/internal/mux"
 	"github.com/guilhermehto/cogitator/internal/settings"
 	"github.com/guilhermehto/cogitator/internal/state"
+	"github.com/guilhermehto/cogitator/internal/workspace"
 )
 
 type recordingViewMarker struct {
@@ -355,6 +356,64 @@ func TestFeedJumpSendsALaunchFailureToTheReply(t *testing.T) {
 	}
 	if launched, ok := msg.(launchResultMsg); !ok || launched.client != "/dev/ttys009" || launched.err == nil {
 		t.Fatalf("message = %+v, want the failed launch for /dev/ttys009", msg)
+	}
+}
+
+func TestOverseerFocusStartsClaudeCodeWithNoEditTools(t *testing.T) {
+	tests := []struct {
+		name  string
+		entry settings.RosterEntry
+		argv  []string
+	}{
+		{
+			name: "new session",
+			argv: []string{"claude", "--tools", "Bash,Read,Glob,Grep,Skill"},
+		},
+		{
+			name:  "resumed session",
+			entry: settings.RosterEntry{Harness: "claude-code", Provider: "claude-code", SessionID: "ses_S"},
+			argv:  []string{"claude", "--resume", "ses_S", "--tools", "Bash,Read,Glob,Grep,Skill"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tmux := &fakeMux{available: true, findWindowErr: mux.ErrWindowNotFound, ensureWindowResult: "s:9"}
+			m, folder := overseerTestModel(t, tmux, tt.entry)
+			m.harnOp = realHarnessOps{}
+			m.launchMode = mux.ModeWindow
+
+			m.handleFeedAction(agentfeed.Action{Kind: agentfeed.ActionFocus, AgentID: folder, Client: "/dev/ttys009"})()
+
+			wantLaunch := ensureWindowCall{dir: folder, name: "overseer", argv: tt.argv, mode: mux.ModeWindow}
+			if len(tmux.ensureWindowCalls) != 1 || !reflect.DeepEqual(tmux.ensureWindowCalls[0], wantLaunch) {
+				t.Fatalf("window launches = %+v, want [%+v]", tmux.ensureWindowCalls, wantLaunch)
+			}
+		})
+	}
+}
+
+func TestLaunchOfAManagedPlaceKeepsTheToolsOfClaudeCode(t *testing.T) {
+	row := worktreeRow("/r/repo-feat", settings.StateStopped, state.AttnInactive)
+	row.Harness, row.Provider = "claude-code", "claude-code"
+	session := workspace.SessionStatus{
+		Session:   workspace.Session{Name: "feat", Dir: "/ws/feat", Harness: "claude-code"},
+		SessionID: "ses_1",
+	}
+
+	targets := map[string]launchTarget{
+		"worktree row":      rowLaunchTarget(row),
+		"workspace session": wsSessionLaunchTarget("ws", session),
+	}
+
+	for name, target := range targets {
+		t.Run(name, func(t *testing.T) {
+			argv, _ := launchArgv(target, realHarnessOps{}, "")
+
+			if want := []string{"claude", "--resume", "ses_1"}; !slices.Equal(argv, want) {
+				t.Fatalf("argv = %q, want %q", argv, want)
+			}
+		})
 	}
 }
 

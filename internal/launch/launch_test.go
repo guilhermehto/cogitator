@@ -229,6 +229,85 @@ func TestArgv(t *testing.T) {
 	}
 }
 
+// The tool limit is an option of the real harnesses, so its tests launch with
+// harness.DefaultRegistry.
+var readOnlyTools = []string{"Bash", "Read", "Glob", "Grep", "Skill"}
+
+func TestArgv_LimitsTheToolsOfATarget(t *testing.T) {
+	cases := []struct {
+		name     string
+		target   Target
+		wantArgv []string
+	}{
+		{
+			name:     "a new Claude Code session gets only the tools of the target",
+			target:   Target{Dir: "/wt", Harness: "claude-code", Tools: readOnlyTools},
+			wantArgv: []string{"claude", "--tools", "Bash,Read,Glob,Grep,Skill"},
+		},
+		{
+			name:     "a resumed Claude Code session gets only the tools of the target",
+			target:   Target{Dir: "/wt", Harness: "claude-code", ResumeToken: "sess-1", Tools: readOnlyTools},
+			wantArgv: []string{"claude", "--resume", "sess-1", "--tools", "Bash,Read,Glob,Grep,Skill"},
+		},
+		{
+			name:     "a target with no tool list launches Claude Code as before",
+			target:   Target{Dir: "/wt", Harness: "claude-code", ResumeToken: "sess-1"},
+			wantArgv: []string{"claude", "--resume", "sess-1"},
+		},
+		{
+			name:     "a new Codex session ignores the tool list",
+			target:   Target{Dir: "/wt", Harness: "codex", Tools: readOnlyTools},
+			wantArgv: []string{"codex"},
+		},
+		{
+			name:     "a Codex resume from another directory ignores the tool list",
+			target:   Target{Dir: "/wt", Harness: "codex", ResumeToken: "sess-1", SessionDir: "/wt/api", Tools: readOnlyTools},
+			wantArgv: []string{"codex", "resume", "sess-1", "-C", "/wt/api"},
+		},
+		{
+			name:     "a new omp session ignores the tool list",
+			target:   Target{Dir: "/wt", Harness: "omp", Tools: readOnlyTools},
+			wantArgv: []string{"omp"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			argv, _ := Argv(tc.target, harness.DefaultRegistry, "")
+
+			if !reflect.DeepEqual(argv, tc.wantArgv) {
+				t.Errorf("argv = %v, want %v", argv, tc.wantArgv)
+			}
+		})
+	}
+}
+
+func TestJump_ASpecCannotLiftTheToolLimitOfItsTarget(t *testing.T) {
+	const sessionID = "5261db18-8eb8-4f3e-8bbf-f8605bc47f0c"
+	target := Target{Dir: "/wt", Name: "overseer", Harness: "claude-code", Tools: readOnlyTools}
+
+	specs := map[string]harness.LaunchSpec{
+		"a spec with no tool list":  {SessionID: sessionID},
+		"a spec with its own tools": {SessionID: sessionID, Tools: []string{"Bash", "Edit", "Write"}},
+	}
+
+	for name, spec := range specs {
+		t.Run(name, func(t *testing.T) {
+			backend := &fakeBackend{findErr: mux.ErrWindowNotFound, created: "main:7"}
+
+			_, err := Jump(backend, harness.DefaultRegistry, target, Options{Mode: mux.ModeWindow, Spec: spec})
+			if err != nil {
+				t.Fatalf("Jump: %v", err)
+			}
+
+			wantLaunch := "ensure /wt overseer mode=0 claude --session-id " + sessionID + " --tools Bash,Read,Glob,Grep,Skill"
+			if len(backend.commands) < 2 || backend.commands[1] != wantLaunch {
+				t.Errorf("commands = %q, want the launch %q", backend.commands, wantLaunch)
+			}
+		})
+	}
+}
+
 func TestJump(t *testing.T) {
 	target := Target{Dir: "/wt", Name: "repo/feat", Harness: "codex", ResumeToken: "sess-1"}
 	windowMode := Options{Mode: mux.ModeWindow, Focus: true}
