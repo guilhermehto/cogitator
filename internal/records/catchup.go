@@ -23,8 +23,8 @@ const (
 )
 
 // Reasons why an interactive transcript gives no record. A transcript of the
-// class excluded has no reason: provider.History does not tell a headless run
-// from a subagent.
+// class excluded has the reason that its reader gives:
+// provider.HistoryReport.ExcludedReason.
 const (
 	reasonUnknownClass  = "unknown_class"
 	reasonOverseer      = "overseer"
@@ -34,7 +34,7 @@ const (
 // Source is the transcripts of one harness and the function that reads one.
 type Source struct {
 	Paths []string
-	Read  func(path string) (provider.History, error)
+	Read  func(path string) (provider.HistoryReport, error)
 }
 
 // CatchUpReport counts the files of one CatchUp run.
@@ -144,7 +144,7 @@ func (c *catchUpRun) readAll(ctx context.Context, sources []Source) {
 	}
 }
 
-func (c *catchUpRun) readFile(ctx context.Context, path string, read func(string) (provider.History, error)) {
+func (c *catchUpRun) readFile(ctx context.Context, path string, read func(string) (provider.HistoryReport, error)) {
 	c.report.Files++
 
 	// The stamp is from before the read. If the harness writes during the
@@ -159,14 +159,15 @@ func (c *catchUpRun) readFile(ctx context.Context, path string, read func(string
 		return
 	}
 
-	history, err := read(path)
+	historyReport, err := read(path)
 	if err != nil {
 		c.report.Unreadable++
 		return
 	}
 
+	history := historyReport.History
 	file := transcript{path: path, stamp: stamp, history: history}
-	dir, reason, recordable := c.store.importTarget(history)
+	dir, reason, recordable := c.store.importTarget(historyReport)
 	switch {
 	case !recordable:
 		c.report.Excluded++
@@ -236,13 +237,15 @@ func (c *catchUpRun) saveIndex() {
 	c.unsaved = 0
 }
 
-// importTarget returns the canonical directory of the record that history
-// gives. When history gives no record, recordable is false and reason tells
-// why, if the reason is known. The rules are those of Merge.
-func (s *Store) importTarget(history provider.History) (dir, reason string, recordable bool) {
+// importTarget returns the canonical directory of the record that the
+// history of historyReport gives. When it gives no record, recordable is
+// false and reason tells why, if the reason is known. The rules are those of
+// Merge.
+func (s *Store) importTarget(historyReport provider.HistoryReport) (dir, reason string, recordable bool) {
+	history := historyReport.History
 	class := Class(history.Class)
 	if class == ClassExcluded {
-		return "", "", false
+		return "", historyReport.ExcludedReason, false
 	}
 	if class != ClassInteractive {
 		return "", reasonUnknownClass, false

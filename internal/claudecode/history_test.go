@@ -278,3 +278,43 @@ func TestReadHistory_MissingFileIsAnError(t *testing.T) {
 		t.Fatal("ReadHistory: got nil error for a missing file")
 	}
 }
+
+// emptyFile makes an empty file at the path that parts give, with its
+// directories, and returns the path.
+func emptyFile(t *testing.T, parts ...string) string {
+	t.Helper()
+
+	path := filepath.Join(parts...)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("make directory: %v", err)
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	return path
+}
+
+func TestTranscriptPaths_ListsTheSessionTranscriptsOfEachProject(t *testing.T) {
+	home := t.TempDir()
+	firstProject := filepath.Join(home, "projects", "-work-first")
+	firstSession := emptyFile(t, firstProject, "00000000-0000-4000-8000-000000000001.jsonl")
+	secondSession := emptyFile(t, home, "projects", "-work-second", "00000000-0000-4000-8000-000000000002.jsonl")
+	emptyFile(t, firstProject, "00000000-0000-4000-8000-000000000001", "subagents", "agent-a000000000000001.jsonl")
+	emptyFile(t, firstProject, "notes.txt")
+	emptyFile(t, home, "projects", "outside-a-project.jsonl")
+
+	got := claudecode.TranscriptPaths(home)
+
+	want := []string{firstSession, secondSession}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("TranscriptPaths = %v, want %v", got, want)
+	}
+}
+
+func TestTranscriptPaths_AnAbsentHomeGivesNoPath(t *testing.T) {
+	got := claudecode.TranscriptPaths(filepath.Join(t.TempDir(), "absent"))
+
+	if len(got) != 0 {
+		t.Errorf("TranscriptPaths = %v, want no path", got)
+	}
+}

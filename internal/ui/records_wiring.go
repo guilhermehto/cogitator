@@ -2,9 +2,7 @@ package ui
 
 import (
 	"context"
-	"io/fs"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -295,62 +293,15 @@ func transcriptSources(cfg *config.Config) []records.Source {
 
 	if cfg.ClaudeCodeEnabled {
 		sources = append(sources, records.Source{
-			Paths: claudeCodeTranscripts(harnessHome(cfg.ClaudeCodeHome, ".claude")),
-			Read:  claudecode.ReadHistory,
+			Paths: claudecode.TranscriptPaths(cfg.ClaudeCodeHome),
+			Read:  claudecode.ReadHistoryReport,
 		})
 	}
 	if cfg.CodexEnabled {
 		sources = append(sources, records.Source{
-			Paths: codexRollouts(harnessHome(cfg.CodexHome, ".codex")),
-			Read:  codex.ReadHistory,
+			Paths: codex.RolloutPaths(cfg.CodexHome),
+			Read:  codex.ReadHistoryReport,
 		})
 	}
 	return sources
-}
-
-// harnessHome returns the configured home of a harness, else its folder in
-// the home of the user. It returns "" when that home is not known.
-func harnessHome(configured, defaultName string) string {
-	if configured != "" {
-		return configured
-	}
-
-	userHome, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(userHome, defaultName)
-}
-
-// claudeCodeTranscripts lists the session transcripts. The transcripts of
-// subagents are deeper in the tree, so the pattern leaves them out.
-func claudeCodeTranscripts(home string) []string {
-	if home == "" {
-		return nil
-	}
-
-	// Glob fails only on a bad pattern, and then there are no transcripts.
-	paths, _ := filepath.Glob(filepath.Join(home, "projects", "*", "*.jsonl"))
-	return paths
-}
-
-func codexRollouts(home string) []string {
-	if home == "" {
-		return nil
-	}
-
-	var paths []string
-	// The walk function returns no error, so WalkDir returns none. A
-	// directory that cannot be read is left out.
-	_ = filepath.WalkDir(filepath.Join(home, "sessions"), func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
-			return nil
-		}
-
-		if isRollout, _ := filepath.Match("rollout-*.jsonl", entry.Name()); isRollout {
-			paths = append(paths, path)
-		}
-		return nil
-	})
-	return paths
 }

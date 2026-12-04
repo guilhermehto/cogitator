@@ -19,26 +19,26 @@ import (
 )
 
 // transcriptReader reads the test transcripts: files that hold a
-// provider.History as JSON. It keeps the paths that it read.
+// provider.HistoryReport as JSON. It keeps the paths that it read.
 type transcriptReader struct {
 	paths []string
 	// onRead, if set, runs before each read.
 	onRead func(path string)
 }
 
-func (r *transcriptReader) read(path string) (provider.History, error) {
+func (r *transcriptReader) read(path string) (provider.HistoryReport, error) {
 	if r.onRead != nil {
 		r.onRead(path)
 	}
 	r.paths = append(r.paths, path)
 
-	var history provider.History
+	var report provider.HistoryReport
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return history, err
+		return report, err
 	}
-	err = json.Unmarshal(data, &history)
-	return history, err
+	err = json.Unmarshal(data, &report)
+	return report, err
 }
 
 func (r *transcriptReader) sources(paths ...string) []records.Source {
@@ -57,17 +57,32 @@ func (r *transcriptReader) catchUp(ctx context.Context, store *records.Store, pa
 func writeTranscript(t *testing.T, dir string, history provider.History) string {
 	t.Helper()
 
+	return writeReadReport(t, dir, provider.HistoryReport{History: history})
+}
+
+// writeReadReport writes the transcript of a session in dir. The reader
+// returns report when it reads that transcript.
+func writeReadReport(t *testing.T, dir string, report provider.HistoryReport) string {
+	t.Helper()
+
+	history := report.History
 	path := filepath.Join(dir, fmt.Sprintf("%s-%s.jsonl", history.Harness, filepath.Base(history.SessionID)))
-	writeTranscriptAt(t, path, history)
+	writeReadReportAt(t, path, report)
 	return path
 }
 
 func writeTranscriptAt(t *testing.T, path string, history provider.History) {
 	t.Helper()
 
-	data, err := json.Marshal(history)
+	writeReadReportAt(t, path, provider.HistoryReport{History: history})
+}
+
+func writeReadReportAt(t *testing.T, path string, report provider.HistoryReport) {
+	t.Helper()
+
+	data, err := json.Marshal(report)
 	if err != nil {
-		t.Fatalf("marshal history: %v", err)
+		t.Fatalf("marshal history report: %v", err)
 	}
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatalf("write transcript: %v", err)
@@ -339,26 +354,34 @@ func TestCatchUp_MarksEachTranscriptThatGivesNoRecord(t *testing.T) {
 	dir := sessionDir(t)
 	unknownClass := claudeHistory("unknown", dir, sessionStart)
 	unknownClass.Class = string(records.ClassUnknown)
-	subagent := claudeHistory("subagent", dir, sessionStart)
-	subagent.Class = string(records.ClassExcluded)
+	readOf := func(history provider.History) provider.HistoryReport {
+		return provider.HistoryReport{History: history}
+	}
+	excludedRead := func(sessionID, reason string) provider.HistoryReport {
+		history := claudeHistory(sessionID, dir, sessionStart)
+		history.Class = string(records.ClassExcluded)
+		return provider.HistoryReport{History: history, ExcludedReason: reason}
+	}
 
 	cases := []struct {
 		name          string
-		history       provider.History
+		read          provider.HistoryReport
 		wantReason    string
 		wantSessionID string
 	}{
-		{"a session in the overseer dir", claudeHistory("overseer", filepath.Join(overseerDir, "sub"), sessionStart), "overseer", "overseer"},
-		{"a session of an unknown class", unknownClass, "unknown_class", "unknown"},
-		{"a session of the class excluded", subagent, "", "subagent"},
-		{"a session with a relative dir", claudeHistory("relative", "some/dir", sessionStart), "not_recordable", "relative"},
-		{"a session ID that cannot be a file name", claudeHistory("../escape", dir, sessionStart), "not_recordable", ""},
+		{"a session in the overseer dir", readOf(claudeHistory("overseer", filepath.Join(overseerDir, "sub"), sessionStart)), "overseer", "overseer"},
+		{"a session of an unknown class", readOf(unknownClass), "unknown_class", "unknown"},
+		{"a subagent", excludedRead("subagent-1", provider.ExcludedSubagent), "subagent", "subagent-1"},
+		{"a headless run", excludedRead("headless-1", provider.ExcludedHeadless), "headless", "headless-1"},
+		{"an excluded session with no reason from the reader", excludedRead("no-reason", ""), "", "no-reason"},
+		{"a session with a relative dir", readOf(claudeHistory("relative", "some/dir", sessionStart)), "not_recordable", "relative"},
+		{"a session ID that cannot be a file name", readOf(claudeHistory("../escape", dir, sessionStart)), "not_recordable", ""},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			store, recordsDir := startStore(t, records.Options{OverseerDir: overseerDir})
-			path := writeTranscript(t, t.TempDir(), tc.history)
+			path := writeReadReport(t, t.TempDir(), tc.read)
 			reader := &transcriptReader{}
 
 			report, _ := reader.catchUp(context.Background(), store, path)

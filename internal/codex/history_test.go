@@ -276,3 +276,42 @@ func TestReadHistory_MissingFileIsAnError(t *testing.T) {
 		t.Fatal("ReadHistory: got nil error for a missing file")
 	}
 }
+
+// emptyFile makes an empty file at the path that parts give, with its
+// directories, and returns the path.
+func emptyFile(t *testing.T, parts ...string) string {
+	t.Helper()
+
+	path := filepath.Join(parts...)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("make directory: %v", err)
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	return path
+}
+
+func TestRolloutPaths_ListsTheRolloutsAtEachDepthOfTheSessionsDir(t *testing.T) {
+	home := t.TempDir()
+	olderRollout := emptyFile(t, home, "sessions", "2026", "12", "03", "rollout-2026-12-03T09-00-00-00000000-0000-4000-8000-000000000021.jsonl")
+	newerRollout := emptyFile(t, home, "sessions", "2026", "12", "04", "rollout-2026-12-04T11-00-00-00000000-0000-4000-8000-000000000022.jsonl")
+	emptyFile(t, home, "sessions", "2026", "12", "04", "notes.jsonl")
+	emptyFile(t, home, "sessions", "2026", "12", "04", "rollout-notes.txt")
+	emptyFile(t, home, "rollout-outside-the-sessions-dir.jsonl")
+
+	got := codex.RolloutPaths(home)
+
+	want := []string{olderRollout, newerRollout}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("RolloutPaths = %v, want %v", got, want)
+	}
+}
+
+func TestRolloutPaths_AnAbsentHomeGivesNoPath(t *testing.T) {
+	got := codex.RolloutPaths(filepath.Join(t.TempDir(), "absent"))
+
+	if len(got) != 0 {
+		t.Errorf("RolloutPaths = %v, want no path", got)
+	}
+}

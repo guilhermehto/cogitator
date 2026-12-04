@@ -1,6 +1,9 @@
 package records
 
-import "github.com/guilhermehto/cogitator/internal/harness"
+import (
+	"github.com/guilhermehto/cogitator/internal/harness"
+	"github.com/guilhermehto/cogitator/internal/provider"
+)
 
 // Class tells whether a session gets a record.
 type Class string
@@ -36,6 +39,19 @@ func Classify(kind harness.Kind, source, transcriptPath string) Class {
 	default:
 		return ClassUnknown
 	}
+}
+
+// ExcludedReason tells why a session of class has no record:
+// provider.ExcludedSubagent or provider.ExcludedHeadless. It is empty when
+// class is not ClassExcluded. source is the marker that Classify got.
+func ExcludedReason(class Class, source string) string {
+	if class != ClassExcluded {
+		return ""
+	}
+	if source == SourceSubagent {
+		return provider.ExcludedSubagent
+	}
+	return provider.ExcludedHeadless
 }
 
 func classifyClaudeCode(entrypoint string) Class {

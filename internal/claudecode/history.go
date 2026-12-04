@@ -192,7 +192,7 @@ func (s *historyScan) report(path string) provider.HistoryReport {
 			StartedAt:      s.startedAt,
 			UpdatedAt:      s.updatedAt,
 		},
-		ExcludedReason: excludedReason(class, source),
+		ExcludedReason: records.ExcludedReason(class, source),
 		BadLines:       s.badLines,
 		UnknownLines:   s.unknownLines,
 	}
@@ -211,16 +211,6 @@ func (s *historyScan) title() string {
 	default:
 		return ""
 	}
-}
-
-func excludedReason(class records.Class, source string) string {
-	if class != records.ClassExcluded {
-		return ""
-	}
-	if source == records.SourceSubagent {
-		return provider.ExcludedSubagent
-	}
-	return provider.ExcludedHeadless
 }
 
 // submittedPrompt returns the prompt that the user submitted with a user

@@ -89,47 +89,57 @@ func ReadSessions(claudeHome string) ([]Session, error) {
 func readSessions(claudeHome string, cache *sessioncache.Cache[Session]) ([]Session, error) {
 	cache.BeginScan()
 	defer cache.EndScan()
-	root, err := resolveClaudeHome(claudeHome)
-	if err != nil || root == "" {
-		return nil, nil //nolint:nilerr // absent/empty home is not an error
-	}
-
-	projectsDir := filepath.Join(root, "projects")
-	if _, err := os.Stat(projectsDir); err != nil {
-		return nil, nil
-	}
-
-	entries, err := os.ReadDir(projectsDir)
-	if err != nil {
-		return nil, nil
-	}
 
 	var sessions []Session
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		projectDir := filepath.Join(projectsDir, entry.Name())
-		files, err := os.ReadDir(projectDir)
-		if err != nil {
-			continue
-		}
-		for _, f := range files {
-			if f.IsDir() || !isSessionFile(f.Name()) {
-				continue
-			}
-			sessionID := strings.TrimSuffix(f.Name(), ".jsonl")
-			s, ok := cache.Read(filepath.Join(projectDir, f.Name()), func(path string) (Session, bool) {
-				return parseSessionFile(path, sessionID)
-			})
-			if ok {
-				sessions = append(sessions, s)
-			}
+	for _, path := range TranscriptPaths(claudeHome) {
+		sessionID := strings.TrimSuffix(filepath.Base(path), ".jsonl")
+		s, ok := cache.Read(path, func(path string) (Session, bool) {
+			return parseSessionFile(path, sessionID)
+		})
+		if ok {
+			sessions = append(sessions, s)
 		}
 	}
 
 	sortByLastActivityDesc(sessions)
 	return sessions, nil
+}
+
+// TranscriptPaths lists the session transcripts of claudeHome, which defaults
+// to ~/.claude: the files projects/<encoded-dir>/<session-uuid>.jsonl. The
+// transcripts of subagents are deeper in the tree, so the list leaves them
+// out. A home that is absent or cannot be read gives no path.
+func TranscriptPaths(claudeHome string) []string {
+	root, err := resolveClaudeHome(claudeHome)
+	if err != nil || root == "" {
+		return nil
+	}
+
+	projectsDir := filepath.Join(root, "projects")
+	projects, err := os.ReadDir(projectsDir)
+	if err != nil {
+		return nil
+	}
+
+	var paths []string
+	for _, project := range projects {
+		if !project.IsDir() {
+			continue
+		}
+
+		projectDir := filepath.Join(projectsDir, project.Name())
+		files, err := os.ReadDir(projectDir)
+		if err != nil {
+			continue
+		}
+
+		for _, file := range files {
+			if !file.IsDir() && isSessionFile(file.Name()) {
+				paths = append(paths, filepath.Join(projectDir, file.Name()))
+			}
+		}
+	}
+	return paths
 }
 
 // resolveClaudeHome returns the absolute path to the Claude home directory.

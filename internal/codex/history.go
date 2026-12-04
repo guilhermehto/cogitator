@@ -240,7 +240,7 @@ func (s *historyScan) report(path string) provider.HistoryReport {
 			StartedAt:      s.startedAt,
 			UpdatedAt:      s.updatedAt,
 		},
-		ExcludedReason: excludedReason(class, s.source),
+		ExcludedReason: records.ExcludedReason(class, s.source),
 		BadLines:       s.badLines,
 		UnknownLines:   s.unknownLines,
 	}
@@ -252,16 +252,6 @@ func (s *historyScan) title() string {
 		return ""
 	}
 	return truncateTitle(s.prompts.Turns()[0].Text)
-}
-
-func excludedReason(class records.Class, source string) string {
-	if class != records.ClassExcluded {
-		return ""
-	}
-	if source == records.SourceSubagent {
-		return provider.ExcludedSubagent
-	}
-	return provider.ExcludedHeadless
 }
 
 // isHarnessText is the rule of the record store for hook prompts: the user

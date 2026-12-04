@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"os"
@@ -91,6 +92,35 @@ func startTestRecords(t *testing.T, ctx context.Context, places *placeHolder) (*
 	}()
 	t.Cleanup(func() { <-stopped })
 	return store, recordsDir
+}
+
+// subagentRolloutLine is the meta line of a Codex subagent: its source is an
+// object.
+const subagentRolloutLine = `{"timestamp":"2026-12-04T11:10:00.000Z","type":"session_meta","payload":{"id":"00000000-0000-4000-8000-000000000013","cwd":"/tmp/history/project","source":{"subagent":{"thread_spawn":{"parent_thread_id":"00000000-0000-4000-8000-000000000011","depth":1}}}}}` + "\n"
+
+// importReasons returns the reason of each transcript in the import index.
+func importReasons(t *testing.T, recordsDir string) map[string]string {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Join(recordsDir, "import.json"))
+	if err != nil {
+		t.Fatalf("read import index: %v", err)
+	}
+
+	var index struct {
+		Files map[string]struct {
+			Reason string `json:"reason"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(data, &index); err != nil {
+		t.Fatalf("parse import index: %v", err)
+	}
+
+	reasons := make(map[string]string, len(index.Files))
+	for path, file := range index.Files {
+		reasons[path] = file.Reason
+	}
+	return reasons
 }
 
 func isClosed(signal <-chan struct{}) bool {
@@ -248,6 +278,36 @@ func TestCatchUpRecordsImportsTheSessionsOfBothHarnesses(t *testing.T) {
 		})
 		if !found {
 			t.Errorf("no imported record with prompts for %s: %+v", kind, all)
+		}
+	}
+}
+
+func TestCatchUpRecordsWritesTheReasonOfEachExcludedTranscriptIntoTheIndex(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	places := &placeHolder{}
+	store, recordsDir := startTestRecords(t, ctx, places)
+	places.Set(nil, nil)
+	cfg := harnessHomes(t)
+	interactiveTranscript := filepath.Join(cfg.ClaudeCodeHome, "projects", "-work-project", "00000000-0000-4000-8000-000000000001.jsonl")
+	headlessTranscript := filepath.Join(cfg.ClaudeCodeHome, "projects", "-work-project", "00000000-0000-4000-8000-000000000002.jsonl")
+	subagentRollout := filepath.Join(cfg.CodexHome, "sessions", "2026", "12", "04", "rollout-2026-12-04T11-10-00-00000000-0000-4000-8000-000000000013.jsonl")
+	if err := os.WriteFile(subagentRollout, []byte(subagentRolloutLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	catchUpRecords(ctx, store, places, cfg)
+
+	reasons := importReasons(t, recordsDir)
+	want := map[string]string{
+		interactiveTranscript: "",
+		headlessTranscript:    "headless",
+		subagentRollout:       "subagent",
+	}
+	for path, wantReason := range want {
+		got, indexed := reasons[path]
+		if !indexed || got != wantReason {
+			t.Errorf("reason of %s = %q (indexed %v), want %q", filepath.Base(path), got, indexed, wantReason)
 		}
 	}
 }

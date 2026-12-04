@@ -75,43 +75,43 @@ func ReadSessions(codexHome string) ([]Session, error) {
 func readSessions(codexHome string, cache *sessioncache.Cache[Session]) ([]Session, error) {
 	cache.BeginScan()
 	defer cache.EndScan()
-	root, err := resolveCodexHome(codexHome)
-	if err != nil || root == "" {
-		return nil, nil //nolint:nilerr // absent/empty home is not an error
-	}
-
-	sessionsDir := filepath.Join(root, "sessions")
-	if _, err := os.Stat(sessionsDir); err != nil {
-		// sessions dir absent — not an error, just no sessions yet.
-		return nil, nil
-	}
 
 	var sessions []Session
-	err = filepath.WalkDir(sessionsDir, func(path string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			// A directory or file that disappeared mid-walk — skip it.
-			return nil
-		}
-		if d.IsDir() {
-			return nil
-		}
-		if !isRolloutFile(d.Name()) {
-			return nil
-		}
+	for _, path := range RolloutPaths(codexHome) {
 		s, ok := cache.Read(path, parseRolloutFile)
 		if ok {
 			sessions = append(sessions, s)
 		}
-		return nil
-	})
-	if err != nil {
-		// WalkDir itself errored (e.g. sessions dir removed after Stat) —
-		// return whatever we collected rather than failing.
-		return sessions, nil
 	}
 
 	sortByLastActivityDesc(sessions)
 	return sessions, nil
+}
+
+// RolloutPaths lists the rollout files of codexHome, which defaults to
+// ~/.codex: the files sessions/**/rollout-*.jsonl. A home that is absent or
+// cannot be read gives no path.
+func RolloutPaths(codexHome string) []string {
+	root, err := resolveCodexHome(codexHome)
+	if err != nil || root == "" {
+		return nil
+	}
+
+	var paths []string
+	// The walk function returns no error, so WalkDir returns none. A directory
+	// or a file that cannot be read, or that went away during the walk, is
+	// left out.
+	_ = filepath.WalkDir(filepath.Join(root, "sessions"), func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil || entry.IsDir() {
+			return nil
+		}
+
+		if isRolloutFile(entry.Name()) {
+			paths = append(paths, path)
+		}
+		return nil
+	})
+	return paths
 }
 
 // resolveCodexHome returns the absolute path to CODEX_HOME. When codexHome is
