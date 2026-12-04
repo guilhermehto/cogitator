@@ -227,6 +227,17 @@ func (s *Store) DropPending(ctx context.Context, launchID string) error {
 	})
 }
 
+// FillPlaces gives each record with no place a new lookup of the place of its
+// directory, and writes the records that get one. It does not write a record
+// that has a place. A write that fails goes to the log, so the error is only
+// that of ctx.
+func (s *Store) FillPlaces(ctx context.Context) error {
+	return s.do(ctx, func() error {
+		s.fillPlaces()
+		return nil
+	})
+}
+
 // Flush waits until the writer has done all work that was queued before the
 // call.
 func (s *Store) Flush(ctx context.Context) error {
@@ -455,11 +466,7 @@ func (s *Store) inOverseerDir(canonical string) bool {
 // save writes rec to its file and then to the index, so the index never holds
 // what the disk does not.
 func (s *Store) save(rec Record) error {
-	if rec.Place.Kind == "" && s.places != nil {
-		if place, known := s.places.Resolve(rec.Dir); known {
-			rec.Place = place
-		}
-	}
+	rec, _ = s.withKnownPlace(rec)
 
 	if err := writeJSON(recordPath(s.dir, rec.Key()), rec); err != nil {
 		return err
@@ -469,6 +476,44 @@ func (s *Store) save(rec Record) error {
 	s.index.put(rec)
 	s.mu.Unlock()
 	return nil
+}
+
+// withKnownPlace returns rec with the place of its directory, when rec has no
+// place and the resolver knows the directory. Else it returns rec unchanged
+// and false.
+func (s *Store) withKnownPlace(rec Record) (placed Record, filled bool) {
+	if rec.Place.Kind != "" || s.places == nil {
+		return rec, false
+	}
+
+	place, known := s.places.Resolve(rec.Dir)
+	if !known {
+		return rec, false
+	}
+
+	rec.Place = place
+	return rec, true
+}
+
+func (s *Store) fillPlaces() {
+	filled := 0
+
+	for _, rec := range s.index.all() {
+		placed, hasNewPlace := s.withKnownPlace(rec)
+		if !hasNewPlace {
+			continue
+		}
+
+		if err := s.save(placed); err != nil {
+			s.logger.Error("records: write failed, place not filled", "key", rec.Key().String(), "err", err)
+			continue
+		}
+		filled++
+	}
+
+	if filled > 0 {
+		s.logger.Info("records: places filled", "records", filled)
+	}
 }
 
 // expirePending removes the pending launches that are older than

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -13,7 +14,9 @@ import (
 
 	"github.com/guilhermehto/cogitator/internal/config"
 	"github.com/guilhermehto/cogitator/internal/harness"
+	"github.com/guilhermehto/cogitator/internal/provider"
 	"github.com/guilhermehto/cogitator/internal/records"
+	"github.com/guilhermehto/cogitator/internal/settings"
 )
 
 const (
@@ -66,12 +69,15 @@ func harnessHomes(t *testing.T) *config.Config {
 	}
 }
 
-func startTestRecords(t *testing.T, ctx context.Context) (*records.Store, string) {
+// startTestRecords runs a record store that reads its places from places, as
+// startRecords wires them.
+func startTestRecords(t *testing.T, ctx context.Context, places *placeHolder) (*records.Store, string) {
 	t.Helper()
 
 	recordsDir := records.Dir(t.TempDir())
 	store, err := records.NewStore(records.Options{
 		Dir:    recordsDir,
+		Places: places,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
@@ -96,6 +102,50 @@ func isClosed(signal <-chan struct{}) bool {
 	}
 }
 
+func hasValue(signal <-chan struct{}) bool {
+	select {
+	case <-signal:
+		return true
+	default:
+		return false
+	}
+}
+
+// importedRecord returns the one record of kind that the catch-up made.
+func importedRecord(t *testing.T, reader records.Reader, kind harness.Kind) records.Record {
+	t.Helper()
+
+	all, err := reader.All()
+	if err != nil {
+		t.Fatalf("All: %v", err)
+	}
+	position := slices.IndexFunc(all, func(rec records.Record) bool {
+		return rec.Harness == kind
+	})
+	if position < 0 {
+		t.Fatalf("no record for %s in %d records", kind, len(all))
+	}
+	return all[position]
+}
+
+// waitForPlaceOnDisk reads the record file of key until it has a place. The
+// repair runs on its own goroutine, so the test cannot wait for it directly.
+func waitForPlaceOnDisk(t *testing.T, recordsDir string, key records.Key) records.Place {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		rec, found, err := records.Open(recordsDir).Get(key.Harness, key.SessionID)
+		if err == nil && found && rec.Place.Kind != "" {
+			return rec.Place
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	t.Fatalf("the record file of %s got no place", key)
+	return records.Place{}
+}
+
 func TestPlaceHolderIsReadyAfterTheFirstSet(t *testing.T) {
 	holder := &placeHolder{}
 	ready := holder.ready()
@@ -109,6 +159,31 @@ func TestPlaceHolderIsReadyAfterTheFirstSet(t *testing.T) {
 
 	if !isClosed(ready) || !isClosed(holder.ready()) {
 		t.Error("not ready after the first Set")
+	}
+}
+
+func TestPlaceHolderTellsOnlyOfASetThatAddsADirectory(t *testing.T) {
+	row := placeRow(placeRepo, placeDir, placeBranch)
+	tests := []struct {
+		name      string
+		rows      []settings.Row
+		wantAdded bool
+	}{
+		{name: "first set with no directory", rows: nil, wantAdded: false},
+		{name: "set with a new directory", rows: []settings.Row{row}, wantAdded: true},
+		{name: "set with the same directory", rows: []settings.Row{row}, wantAdded: false},
+		{name: "set that removes the directory", rows: nil, wantAdded: false},
+		{name: "set that brings the directory back", rows: []settings.Row{row}, wantAdded: true},
+	}
+	holder := &placeHolder{}
+	added := holder.placesAdded()
+
+	for _, tc := range tests {
+		holder.Set(tc.rows, nil)
+
+		if got := hasValue(added); got != tc.wantAdded {
+			t.Errorf("%s: told of added places = %v, want %v", tc.name, got, tc.wantAdded)
+		}
 	}
 }
 
@@ -150,8 +225,8 @@ func TestTranscriptSourcesLeaveOutADisabledHarnessAndAMissingHome(t *testing.T) 
 func TestCatchUpRecordsImportsTheSessionsOfBothHarnesses(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	store, recordsDir := startTestRecords(t, ctx)
 	places := &placeHolder{}
+	store, recordsDir := startTestRecords(t, ctx, places)
 	places.Set(nil, nil)
 
 	catchUpRecords(ctx, store, places, harnessHomes(t))
@@ -177,11 +252,63 @@ func TestCatchUpRecordsImportsTheSessionsOfBothHarnesses(t *testing.T) {
 	}
 }
 
+func TestCatchUpRecordsFillsThePlaceOfAnImportedRecordWhenALaterSetAddsItsDirectory(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	places := &placeHolder{}
+	store, recordsDir := startTestRecords(t, ctx, places)
+	places.Set(nil, nil)
+	catchUpRecords(ctx, store, places, harnessHomes(t))
+	imported := importedRecord(t, store, harness.KindClaudeCode)
+	if imported.Place.Kind != "" {
+		t.Fatalf("place = %+v, want none while the places do not have the directory", imported.Place)
+	}
+
+	places.Set([]settings.Row{placeRow(placeRepo, imported.Dir, placeBranch)}, nil)
+
+	got := waitForPlaceOnDisk(t, recordsDir, imported.Key())
+	want := records.Place{Kind: records.PlaceWorktree, Repos: []string{placeRepo}, Branch: placeBranch}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("place in the record file = %+v, want %+v", got, want)
+	}
+}
+
+func TestCatchUpRecordsFillsThePlaceOfAStoredRecordAfterTheRun(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	places := &placeHolder{}
+	store, recordsDir := startTestRecords(t, ctx, places)
+	stored := provider.History{
+		Harness:   string(harness.KindCodex),
+		SessionID: "stored-with-no-place",
+		Dir:       canonicalTempDir(t),
+		Class:     string(records.ClassInteractive),
+	}
+	if err := store.Merge(ctx, stored); err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	// The places get the directory and nothing waits for the signal, as when
+	// the signal was handled before the record was written.
+	places.Set([]settings.Row{placeRow(placeRepo, stored.Dir, placeBranch)}, nil)
+	<-places.placesAdded()
+
+	catchUpRecords(ctx, store, places, &config.Config{})
+
+	rec, found, err := records.Open(recordsDir).Get(harness.KindCodex, stored.SessionID)
+	if err != nil || !found {
+		t.Fatalf("Get = found %v, err %v; want the record", found, err)
+	}
+	want := records.Place{Kind: records.PlaceWorktree, Repos: []string{placeRepo}, Branch: placeBranch}
+	if !reflect.DeepEqual(rec.Place, want) {
+		t.Errorf("place in the record file = %+v, want %+v", rec.Place, want)
+	}
+}
+
 func TestCatchUpRecordsWaitsForTheFirstPlaces(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	store, recordsDir := startTestRecords(t, ctx)
 	places := &placeHolder{}
+	store, recordsDir := startTestRecords(t, ctx, places)
 	cfg := harnessHomes(t)
 	done := make(chan struct{})
 
@@ -209,10 +336,11 @@ func TestCatchUpRecordsWaitsForTheFirstPlaces(t *testing.T) {
 
 func TestCatchUpRecordsStopsWithTheContextWhileItWaits(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	store, recordsDir := startTestRecords(t, ctx)
+	places := &placeHolder{}
+	store, recordsDir := startTestRecords(t, ctx, places)
 	cancel()
 
-	catchUpRecords(ctx, store, &placeHolder{}, harnessHomes(t))
+	catchUpRecords(ctx, store, places, harnessHomes(t))
 
 	if _, err := os.Stat(filepath.Join(recordsDir, "import.json")); err == nil {
 		t.Error("the catch-up ran after the context was done")

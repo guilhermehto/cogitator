@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -938,6 +939,99 @@ func TestStore_AsksForThePlaceAgainUntilItIsKnown(t *testing.T) {
 	place := mustGet(t, store, harness.KindClaudeCode, "abc").Place
 	if place.Kind != records.PlaceWorkspace || place.Workspace != "platform" || place.WorkspaceSession != "x" || len(place.Repos) != 2 {
 		t.Errorf("place = %+v, want %+v", place, workspacePlace)
+	}
+}
+
+var worktreePlace = records.Place{Kind: records.PlaceWorktree, Repos: []string{"/repos/a"}, Branch: "feat/x"}
+
+func mustMerge(t *testing.T, store *records.Store, history provider.History) {
+	t.Helper()
+
+	if err := store.Merge(context.Background(), history); err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+}
+
+func mustFillPlaces(t *testing.T, store *records.Store) {
+	t.Helper()
+
+	if err := store.FillPlaces(context.Background()); err != nil {
+		t.Fatalf("FillPlaces: %v", err)
+	}
+}
+
+func mustStat(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	return info
+}
+
+func TestStore_FillPlacesGivesAnImportedRecordThePlaceThatTheResolverLearnsLater(t *testing.T) {
+	holder := &placeHolder{places: map[string]records.Place{}}
+	store, recordsDir := startStore(t, records.Options{Places: holder})
+	dir := sessionDir(t)
+	mustMerge(t, store, codexHistory("old", dir, sessionStart))
+	if place := mustGet(t, store, harness.KindCodex, "old").Place; place.Kind != "" {
+		t.Fatalf("place = %+v, want none before the resolver knows the dir", place)
+	}
+
+	holder.set(dir, worktreePlace)
+	mustFillPlaces(t, store)
+
+	for name, reader := range map[string]records.Reader{"store": store, "disk": records.Open(recordsDir)} {
+		filled := mustGet(t, reader, harness.KindCodex, "old")
+		if !reflect.DeepEqual(filled.Place, worktreePlace) {
+			t.Errorf("%s: place = %+v, want %+v", name, filled.Place, worktreePlace)
+		}
+		if filled.Origin != records.OriginImport || filled.Prompts.Count != 1 {
+			t.Errorf("%s: origin = %q, prompts = %d; want the imported record unchanged", name, filled.Origin, filled.Prompts.Count)
+		}
+	}
+}
+
+func TestStore_FillPlacesDoesNotWriteARecordThatGetsNoNewPlace(t *testing.T) {
+	otherPlace := records.Place{Kind: records.PlaceWorkspace, Repos: []string{"/repos/b"}, Workspace: "platform"}
+	tests := []struct {
+		name string
+		// placeAtImport is what the resolver knows when the record is made.
+		placeAtImport *records.Place
+		// placeAtFill is what the resolver knows when the repair runs.
+		placeAtFill *records.Place
+		want        records.Place
+	}{
+		{name: "a record that has a place", placeAtImport: &worktreePlace, placeAtFill: &otherPlace, want: worktreePlace},
+		{name: "a record in a directory that the resolver does not know"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			holder := &placeHolder{places: map[string]records.Place{}}
+			store, recordsDir := startStore(t, records.Options{Places: holder})
+			dir := sessionDir(t)
+			if tc.placeAtImport != nil {
+				holder.set(dir, *tc.placeAtImport)
+			}
+			mustMerge(t, store, codexHistory("old", dir, sessionStart))
+			recordFile := filepath.Join(recordsDir, "codex", "old.json")
+			beforeFill := mustStat(t, recordFile)
+
+			if tc.placeAtFill != nil {
+				holder.set(dir, *tc.placeAtFill)
+			}
+			mustFillPlaces(t, store)
+
+			// A write replaces the file by a rename, so a written record is another file.
+			if !os.SameFile(beforeFill, mustStat(t, recordFile)) {
+				t.Error("the record file was written again")
+			}
+			if place := mustGet(t, records.Open(recordsDir), harness.KindCodex, "old").Place; !reflect.DeepEqual(place, tc.want) {
+				t.Errorf("place = %+v, want %+v", place, tc.want)
+			}
+		})
 	}
 }
 

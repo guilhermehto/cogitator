@@ -26,6 +26,9 @@ type placeHolder struct {
 	isSet  bool
 	// firstSet is closed by the first Set. Read it only through signal.
 	firstSet chan struct{}
+	// added holds a value after a Set that added a directory. Read it only
+	// through addedSignal.
+	added chan struct{}
 }
 
 var _ records.PlaceResolver = (*placeHolder)(nil)
@@ -38,11 +41,30 @@ func (h *placeHolder) Set(rows []settings.Row, workspaces []workspace.WorkspaceS
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	addsPlace := hasNewDir(places, h.places)
 	h.places = places
 	if !h.isSet {
 		h.isSet = true
 		close(h.signal())
 	}
+
+	if addsPlace {
+		// A value that waits already tells the reader about this Set too.
+		select {
+		case h.addedSignal() <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// hasNewDir reports whether places has a directory that known does not have.
+func hasNewDir(places, known map[string]records.Place) bool {
+	for dir := range places {
+		if _, isKnown := known[dir]; !isKnown {
+			return true
+		}
+	}
+	return false
 }
 
 // ready returns a channel that the first Set closes.
@@ -60,6 +82,24 @@ func (h *placeHolder) signal() chan struct{} {
 		h.firstSet = make(chan struct{})
 	}
 	return h.firstSet
+}
+
+// placesAdded returns a channel that gets a value after each Set that adds a
+// directory. A record with no place can get one only after such a Set.
+func (h *placeHolder) placesAdded() <-chan struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return h.addedSignal()
+}
+
+// addedSignal makes the channel on first use, as signal does. The caller
+// holds h.mu.
+func (h *placeHolder) addedSignal() chan struct{} {
+	if h.added == nil {
+		h.added = make(chan struct{}, 1)
+	}
+	return h.added
 }
 
 // Resolve returns the place of canonicalDir: the deepest managed directory
@@ -206,10 +246,17 @@ const placesWait = 10 * time.Second
 // disk: the sessions that ran before the records existed or while the TUI was
 // closed. It blocks until the run ends or ctx is done, so call it on its own
 // goroutine.
+//
+// A record of that run has no place when the places did not have its
+// directory yet, and an unchanged transcript is not read again. Thus the
+// records with no place get a new lookup after the run, and after each later
+// Set that adds a directory, until ctx is done.
 func catchUpRecords(ctx context.Context, store *records.Store, places *placeHolder, cfg *config.Config) {
 	if store == nil {
 		return
 	}
+
+	go fillPlacesWhenAdded(ctx, store, places)
 
 	select {
 	case <-places.ready():
@@ -219,6 +266,26 @@ func catchUpRecords(ctx context.Context, store *records.Store, places *placeHold
 	}
 
 	store.CatchUp(ctx, transcriptSources(cfg))
+	fillPlaces(ctx, store)
+}
+
+// fillPlacesWhenAdded blocks until ctx is done.
+func fillPlacesWhenAdded(ctx context.Context, store *records.Store, places *placeHolder) {
+	added := places.placesAdded()
+
+	for {
+		select {
+		case <-added:
+			fillPlaces(ctx, store)
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+func fillPlaces(ctx context.Context, store *records.Store) {
+	// The only error is the end of ctx, and the caller stops with ctx.
+	_ = store.FillPlaces(ctx)
 }
 
 // transcriptSources lists the transcripts of the harnesses that have session
