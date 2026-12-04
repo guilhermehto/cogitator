@@ -8,15 +8,16 @@ import (
 	"github.com/guilhermehto/cogitator/internal/mux"
 )
 
-// Backend implements mux.Backend and mux.Badger over tmux. A zero Runner
-// uses DefaultRunner.
+// Backend implements mux.Backend, mux.Badger and mux.BackgroundLauncher over
+// tmux. A zero Runner uses DefaultRunner.
 type Backend struct {
 	Runner Runner
 }
 
 var (
-	_ mux.Backend = Backend{}
-	_ mux.Badger  = Backend{}
+	_ mux.Backend            = Backend{}
+	_ mux.Badger             = Backend{}
+	_ mux.BackgroundLauncher = Backend{}
 )
 
 func (b Backend) runner() Runner {
@@ -50,6 +51,12 @@ func (b Backend) RelaunchInWindow(t mux.Target, argv []string) error {
 // EnsureWindow implements mux.Backend.
 func (b Backend) EnsureWindow(dir, name string, argv []string, mode mux.LaunchMode) (mux.Target, error) {
 	return EnsureWindowModeWith(b.runner(), dir, name, argv, mode)
+}
+
+// EnsureWindowBackground implements mux.BackgroundLauncher. EnsureWindow
+// already moves no client: tmux opens the window and the session with -d.
+func (b Backend) EnsureWindowBackground(dir, name string, argv []string, mode mux.LaunchMode) (mux.Target, error) {
+	return b.EnsureWindow(dir, name, argv, mode)
 }
 
 // Select implements mux.Backend. In session mode it switches to the session

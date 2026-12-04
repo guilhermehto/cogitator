@@ -38,8 +38,8 @@ type Options struct {
 	// Client is the multiplexer client that the select moves; empty selects
 	// for the current client.
 	Client string
-	// Focus is true for every caller today. Jump moves the focus regardless
-	// of its value: a launch that keeps the focus is not implemented yet.
+	// Focus moves the client to the window of the launch. Start and
+	// CreateWorktree obey it; Jump always selects.
 	Focus bool
 	// Spec starts a new session with a first prompt, a session ID or a name.
 	// It takes effect only when the harness is launched: a window whose

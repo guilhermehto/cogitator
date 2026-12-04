@@ -40,6 +40,55 @@ func TestBackendSelect_WindowModeSelectsWindowThenSwitches(t *testing.T) {
 	)
 }
 
+func tmuxWithNoWindowForDir(newTarget string) *fakeRunner {
+	r := &fakeRunner{}
+	r.push("main:0 /other/path\n", nil)
+	r.push(newTarget+"\n", nil)
+
+	return r
+}
+
+func TestBackendEnsureWindowBackground_SendsTheDetachedCommandsOfEnsureWindow(t *testing.T) {
+	withTMUX(t)
+	argv := []string{"sleep", "60"}
+
+	cases := []struct {
+		name         string
+		mode         mux.LaunchMode
+		detachedOpen []string
+	}{
+		{name: "window mode", mode: mux.ModeWindow, detachedOpen: []string{"new-window", "-d"}},
+		{name: "session mode", mode: mux.ModeSession, detachedOpen: []string{"new-session", "-d"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			foreground := tmuxWithNoWindowForDir("main:1")
+			want, err := (Backend{Runner: foreground}).EnsureWindow("/private/tmp/newwt", "repo/branch", argv, tc.mode)
+			if err != nil {
+				t.Fatalf("EnsureWindow: %v", err)
+			}
+
+			background := tmuxWithNoWindowForDir("main:1")
+			launcher, ok := mux.Backend(Backend{Runner: background}).(mux.BackgroundLauncher)
+			if !ok {
+				t.Fatal("the tmux backend is no mux.BackgroundLauncher")
+			}
+
+			got, err := launcher.EnsureWindowBackground("/private/tmp/newwt", "repo/branch", argv, tc.mode)
+			if err != nil {
+				t.Fatalf("EnsureWindowBackground: %v", err)
+			}
+
+			if got != want {
+				t.Errorf("target = %q, want %q", got, want)
+			}
+			assertCall(t, background, 1, tc.detachedOpen...)
+			assertCalls(t, background, foreground.calls...)
+		})
+	}
+}
+
 func TestBackendKill_ByMode(t *testing.T) {
 	withTMUX(t)
 
