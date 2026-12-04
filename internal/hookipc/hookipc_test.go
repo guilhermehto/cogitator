@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/guilhermehto/cogitator/internal/hookipc"
 )
@@ -491,5 +492,129 @@ func TestStampPaneID_LeavesPayloadAloneWithoutPaneOrObject(t *testing.T) {
 		if got := string(hookipc.StampPaneID([]byte(tc.payload), tc.pane)); got != tc.payload {
 			t.Errorf("StampPaneID(%q, %q) = %q, want unchanged", tc.payload, tc.pane, got)
 		}
+	}
+}
+
+// decodeFields decodes a stamped payload, which must still be a JSON object.
+func decodeFields(t *testing.T, payload []byte) map[string]json.RawMessage {
+	t.Helper()
+
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		t.Fatalf("stamped payload is not a JSON object: %v", err)
+	}
+	return fields
+}
+
+// payloadWithText is a hook payload whose field key holds text.
+func payloadWithText(t *testing.T, key, text string) []byte {
+	t.Helper()
+
+	payload, err := json.Marshal(map[string]string{"hook_event_name": "UserPromptSubmit", "cwd": "/w", key: text})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return payload
+}
+
+func TestStampTurnFields_CutsLongTextAtRuneBoundary(t *testing.T) {
+	// One ASCII byte puts the 16 KiB limit in the middle of a 2-byte rune.
+	longText := "a" + strings.Repeat("é", 50*1024)
+
+	for _, key := range []string{"prompt", "last_assistant_message"} {
+		t.Run(key, func(t *testing.T) {
+			fields := decodeFields(t, hookipc.StampTurnFields(payloadWithText(t, key, longText), ""))
+			cut := hookipc.StringField(fields, key)
+
+			if len(cut) > hookipc.MaxTurnTextBytes {
+				t.Errorf("text has %d bytes, want %d at most", len(cut), hookipc.MaxTurnTextBytes)
+			}
+			if len(cut) < hookipc.MaxTurnTextBytes-utf8.UTFMax {
+				t.Errorf("text has %d bytes, want the cut near the limit of %d", len(cut), hookipc.MaxTurnTextBytes)
+			}
+			if !utf8.ValidString(cut) {
+				t.Error("cut text is not valid UTF-8")
+			}
+			if !strings.HasPrefix(longText, cut) {
+				t.Error("cut text is not the start of the original text")
+			}
+			if got := hookipc.StringField(fields, "cwd"); got != "/w" {
+				t.Errorf("cwd = %q, want the original field kept", got)
+			}
+		})
+	}
+}
+
+func TestStampTurnFields_StampsEntrypoint(t *testing.T) {
+	stamped := hookipc.StampTurnFields([]byte(`{"hook_event_name":"Stop","cwd":"/w"}`), "sdk-cli")
+
+	fields := decodeFields(t, stamped)
+	if got := hookipc.Entrypoint(fields); got != "sdk-cli" {
+		t.Errorf("Entrypoint = %q, want sdk-cli", got)
+	}
+	if got := hookipc.StringField(fields, "cwd"); got != "/w" {
+		t.Errorf("cwd = %q, want the original field kept", got)
+	}
+}
+
+func TestStampTurnFields_LeavesPayloadAloneWithNothingToChange(t *testing.T) {
+	textAtLimit := strings.Repeat("a", hookipc.MaxTurnTextBytes)
+
+	for _, tc := range []struct{ name, payload, entrypoint string }{
+		{"short text and no entrypoint", `{"hook_event_name":"UserPromptSubmit","prompt":"hi"}`, ""},
+		{"text at the limit", string(payloadWithText(t, "prompt", textAtLimit)), ""},
+		{"a reply that is not text", `{"hook_event_name":"Stop","last_assistant_message":{"title":"Fix the build"}}`, ""},
+		{"not JSON", `not json`, "cli"},
+		{"not an object", `["array"]`, "cli"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := string(hookipc.StampTurnFields([]byte(tc.payload), tc.entrypoint)); got != tc.payload {
+				t.Errorf("StampTurnFields changed the payload to %q", got)
+			}
+		})
+	}
+}
+
+func TestStringField_IsEmptyWithoutAString(t *testing.T) {
+	fields := decodeFields(t, []byte(`{"text":"hi","null":null,"number":7,"object":{"a":"b"}}`))
+
+	if got := hookipc.StringField(fields, "text"); got != "hi" {
+		t.Errorf("StringField(text) = %q, want hi", got)
+	}
+	for _, key := range []string{"absent", "null", "number", "object"} {
+		if got := hookipc.StringField(fields, key); got != "" {
+			t.Errorf("StringField(%s) = %q, want empty", key, got)
+		}
+	}
+}
+
+// TestSendTurnHook_KeepsLargeTextBelowFrameLimit sends a payload that is
+// above the frame limit of the listener: it arrives only if the text is cut.
+func TestSendTurnHook_KeepsLargeTextBelowFrameLimit(t *testing.T) {
+	sockPath := shortSockPath(t, "turn.sock")
+	frames := make(chan []byte, 1)
+	cleanup, err := hookipc.Listen(context.Background(), sockPath, func(raw []byte) { frames <- raw }, nil)
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer cleanup()
+
+	aboveFrameLimit := strings.Repeat("a", 2<<20)
+	payload := payloadWithText(t, "prompt", aboveFrameLimit)
+	if err := hookipc.SendTurnHook(context.Background(), sockPath, bytes.NewReader(payload), "cli"); err != nil {
+		t.Fatalf("SendTurnHook: %v", err)
+	}
+
+	select {
+	case frame := <-frames:
+		fields := decodeFields(t, frame)
+		if got := len(hookipc.StringField(fields, "prompt")); got != hookipc.MaxTurnTextBytes {
+			t.Errorf("prompt has %d bytes, want %d", got, hookipc.MaxTurnTextBytes)
+		}
+		if got := hookipc.Entrypoint(fields); got != "cli" {
+			t.Errorf("Entrypoint = %q, want cli", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the frame: the listener refused it")
 	}
 }

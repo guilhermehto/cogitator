@@ -11,6 +11,7 @@ import (
 	"github.com/guilhermehto/cogitator/internal/harness"
 	"github.com/guilhermehto/cogitator/internal/pathnorm"
 	"github.com/guilhermehto/cogitator/internal/provider"
+	"github.com/guilhermehto/cogitator/internal/records"
 	"github.com/guilhermehto/cogitator/internal/sessioncache"
 )
 
@@ -60,10 +61,11 @@ type Provider struct {
 	logger        *slog.Logger
 	transcripts   sessioncache.Cache[Session]
 
-	// mu guards sessions and overlays.
+	// mu guards sessions, overlays and turnSink.
 	mu       sync.Mutex
 	sessions map[string]Session     // keyed by session ID
 	overlays map[string]hookOverlay // keyed by session ID
+	turnSink provider.TurnSink      // nil sends no turn events
 }
 
 // NewProvider constructs a Claude Code Provider. claudeHome may be empty
@@ -85,6 +87,17 @@ func NewProvider(claudeHome string, pollInterval, recencyWindow time.Duration, l
 
 // Kind implements provider.Provider.
 func (p *Provider) Kind() harness.Kind { return harness.KindClaudeCode }
+
+// SetTurnSink makes the provider send a provider.TurnEvent to sink for each
+// SessionStart, UserPromptSubmit, Stop and SessionEnd hook frame. sink.Turn
+// runs on the hook listener, which serves one frame at a time, so it must not
+// block. A nil sink sends no events.
+func (p *Provider) SetTurnSink(sink provider.TurnSink) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.turnSink = sink
+}
 
 // Start implements provider.Provider. It starts the IPC hook listener (if the
 // socket is available) and polls ~/.claude on each tick. It blocks until ctx
@@ -334,12 +347,66 @@ func (p *Provider) handleHookFrame(raw []byte, sink provider.Sink) {
 	if ev.EventName != "SessionEnd" {
 		displaced = p.endDisplacedLocked(sessionID, ev.PaneID, now)
 	}
+	turnSink := p.turnSink
 	p.mu.Unlock()
 
 	sink.ApplyUpdate(p.mergeToUpdate(sess, ov, now))
 	for _, u := range displaced {
 		sink.ApplyUpdate(u)
 	}
+	sendTurn(turnSink, ev, now)
+}
+
+// turnKinds names the hook events that mark a moment of a session. No other
+// event makes a turn event.
+var turnKinds = map[string]provider.TurnKind{
+	"SessionStart":     provider.TurnStart,
+	"UserPromptSubmit": provider.TurnPrompt,
+	"Stop":             provider.TurnReply,
+	"SessionEnd":       provider.TurnEnd,
+}
+
+// sendTurn sends the turn event of ev to sink, when ev marks a turn and a
+// sink is set.
+func sendTurn(sink provider.TurnSink, ev HookEvent, at time.Time) {
+	if sink == nil {
+		return
+	}
+
+	if turn, marksTurn := turnEvent(ev, at); marksTurn {
+		sink.Turn(turn)
+	}
+}
+
+// turnEvent returns the turn event of ev, and false when ev marks no turn.
+// Identity comes from the payload only: a session ID that the directory
+// lookup found is a guess, and a record must not hold a guess.
+func turnEvent(ev HookEvent, at time.Time) (provider.TurnEvent, bool) {
+	kind, marksTurn := turnKinds[ev.EventName]
+	if !marksTurn || ev.SessionID == "" {
+		return provider.TurnEvent{}, false
+	}
+
+	turn := provider.TurnEvent{
+		Harness:        harness.KindClaudeCode,
+		SessionID:      ev.SessionID,
+		Dir:            ev.CWD,
+		TranscriptPath: ev.TranscriptPath,
+		Source:         ev.Entrypoint,
+		Kind:           kind,
+		At:             at,
+	}
+	if ev.Child {
+		turn.Source = records.SourceSubagent
+	}
+
+	switch kind {
+	case provider.TurnPrompt:
+		turn.Text = ev.Prompt
+	case provider.TurnReply:
+		turn.Text = ev.LastAssistantMessage
+	}
+	return turn, true
 }
 
 // endDisplacedLocked ends every session other than owner last seen in paneID

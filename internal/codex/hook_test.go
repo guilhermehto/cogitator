@@ -1,12 +1,20 @@
 package codex_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+	"unicode/utf8"
 
 	"github.com/guilhermehto/cogitator/internal/codex"
+	"github.com/guilhermehto/cogitator/internal/harness"
+	"github.com/guilhermehto/cogitator/internal/hookipc"
+	"github.com/guilhermehto/cogitator/internal/provider"
+	"github.com/guilhermehto/cogitator/internal/records"
 )
 
 // shortXDGDir creates a short directory path suitable for use as XDG_RUNTIME_DIR
@@ -299,5 +307,255 @@ func TestParseHookEvent_OnlyTitleFixturesAreTitleSessions(t *testing.T) {
 
 	if hookPayloads == 0 {
 		t.Fatal("found no hook payload fixtures")
+	}
+}
+
+const (
+	interactiveDir     = "/tmp/spike/cx"
+	interactiveRollout = "/Users/user/.codex/sessions/2026/12/04/rollout-2026-12-04T15-01-34-00000000-0000-4000-8000-000000000001.jsonl"
+)
+
+func TestParseHookEvent_InteractiveFixturesCarryTurnFields(t *testing.T) {
+	tests := []struct {
+		event      string
+		wantPrompt string
+		wantReply  string
+		wantSource string
+	}{
+		{event: "SessionStart", wantSource: "startup"},
+		{event: "UserPromptSubmit", wantPrompt: "Reply with the word ok"},
+		{event: "Stop", wantReply: "ok"},
+		{event: "SessionEnd"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.event, func(t *testing.T) {
+			payload, err := os.ReadFile(filepath.Join("testdata", "hooks", "interactive", tc.event+".json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ev, err := codex.ParseHookEvent(payload)
+			if err != nil {
+				t.Fatalf("ParseHookEvent: %v", err)
+			}
+
+			if ev.Prompt != tc.wantPrompt {
+				t.Errorf("Prompt = %q, want %q", ev.Prompt, tc.wantPrompt)
+			}
+			if ev.LastAssistantMessage != tc.wantReply {
+				t.Errorf("LastAssistantMessage = %q, want %q", ev.LastAssistantMessage, tc.wantReply)
+			}
+			if ev.Source != tc.wantSource {
+				t.Errorf("Source = %q, want %q", ev.Source, tc.wantSource)
+			}
+			if ev.TranscriptPath != interactiveRollout {
+				t.Errorf("TranscriptPath = %q, want %q", ev.TranscriptPath, interactiveRollout)
+			}
+		})
+	}
+}
+
+// turnRecorder is a provider.TurnSink that keeps each event it gets.
+type turnRecorder struct {
+	mu    sync.Mutex
+	turns []provider.TurnEvent
+}
+
+func (r *turnRecorder) Turn(turn provider.TurnEvent) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.turns = append(r.turns, turn)
+}
+
+func (r *turnRecorder) snapshot() []provider.TurnEvent {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return append([]provider.TurnEvent(nil), r.turns...)
+}
+
+// await returns the events once the recorder has count of them. The listener
+// handles frames in order, so the events are in the order of their frames.
+func (r *turnRecorder) await(t *testing.T, count int) []provider.TurnEvent {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+
+	for time.Now().Before(deadline) {
+		if turns := r.snapshot(); len(turns) >= count {
+			return turns
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	t.Fatalf("timed out waiting for %d turn events, got %d", count, len(r.snapshot()))
+	return nil
+}
+
+// startTurnProvider runs a provider on a private hook socket that sends its
+// turn events to the returned recorder.
+func startTurnProvider(t *testing.T) *turnRecorder {
+	t.Helper()
+
+	turns := &turnRecorder{}
+	startHookProvider(t, &fakeSink{}).SetTurnSink(turns)
+	return turns
+}
+
+func TestProvider_InteractiveFixturesSendTurnEvents(t *testing.T) {
+	turns := startTurnProvider(t)
+	before := time.Now()
+
+	for _, event := range []string{"SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"} {
+		sendHookFixture(t, "interactive", event)
+	}
+
+	want := []struct {
+		kind provider.TurnKind
+		text string
+	}{
+		{provider.TurnStart, ""},
+		{provider.TurnPrompt, "Reply with the word ok"},
+		{provider.TurnReply, "ok"},
+		{provider.TurnEnd, ""},
+	}
+	got := turns.await(t, len(want))
+	if len(got) != len(want) {
+		t.Fatalf("got %d turn events, want %d", len(got), len(want))
+	}
+
+	for i, turn := range got {
+		if turn.Kind != want[i].kind {
+			t.Errorf("event %d: Kind = %q, want %q", i, turn.Kind, want[i].kind)
+		}
+		if turn.Text != want[i].text {
+			t.Errorf("event %d: Text = %q, want %q", i, turn.Text, want[i].text)
+		}
+		if turn.Harness != harness.KindCodex {
+			t.Errorf("event %d: Harness = %q, want %q", i, turn.Harness, harness.KindCodex)
+		}
+		if turn.SessionID != interactiveSessionID {
+			t.Errorf("event %d: SessionID = %q, want %q", i, turn.SessionID, interactiveSessionID)
+		}
+		if turn.Dir != interactiveDir {
+			t.Errorf("event %d: Dir = %q, want %q", i, turn.Dir, interactiveDir)
+		}
+		if turn.TranscriptPath != interactiveRollout {
+			t.Errorf("event %d: TranscriptPath = %q, want %q", i, turn.TranscriptPath, interactiveRollout)
+		}
+		if turn.At.Before(before) {
+			t.Errorf("event %d: At = %v, want the time of the frame", i, turn.At)
+		}
+	}
+}
+
+// requireOnlyReplyOfInteractiveSession sends the Stop of the interactive
+// session and fails t unless its reply is the only turn event. The listener
+// handles frames in order, so each earlier frame is done when the reply
+// arrives.
+func requireOnlyReplyOfInteractiveSession(t *testing.T, turns *turnRecorder) {
+	t.Helper()
+
+	sendHookFixture(t, "interactive", "Stop")
+	got := turns.await(t, 1)
+
+	if len(got) != 1 {
+		t.Fatalf("got %d turn events, want only the reply: %+v", len(got), got)
+	}
+	if got[0].Kind != provider.TurnReply || got[0].SessionID != interactiveSessionID {
+		t.Errorf("got a %q event of session %q, want the reply of %q", got[0].Kind, got[0].SessionID, interactiveSessionID)
+	}
+}
+
+func TestProvider_OtherEventsSendNoTurnEvent(t *testing.T) {
+	turns := startTurnProvider(t)
+
+	for _, event := range []string{
+		"02-PreToolUse-collaborationspawn_agent",
+		"03-PostToolUse-collaborationspawn_agent",
+	} {
+		sendHookFixture(t, "subagent", event)
+	}
+	for _, event := range []string{"Notification", "PermissionRequest"} {
+		sendHook(t, []byte(`{"hook_event_name":"`+event+`","session_id":"`+interactiveSessionID+`","cwd":"`+interactiveDir+`"}`))
+	}
+
+	requireOnlyReplyOfInteractiveSession(t, turns)
+}
+
+func TestProvider_TitleSessionSendsNoTurnEvent(t *testing.T) {
+	turns := startTurnProvider(t)
+
+	for _, event := range []string{"SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"} {
+		sendHookFixture(t, "interactive-title", event)
+	}
+
+	requireOnlyReplyOfInteractiveSession(t, turns)
+}
+
+// TestProvider_TurnEventSourceIsTheRolloutSource uses line 1 of real rollouts
+// as the file at transcript_path.
+func TestProvider_TurnEventSourceIsTheRolloutSource(t *testing.T) {
+	rolloutDir, err := filepath.Abs(filepath.Join("testdata", "hooks", "rollout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name       string
+		rollout    string
+		wantSource string
+	}{
+		{"an interactive session", filepath.Join(rolloutDir, "session_meta.cli.json"), "cli"},
+		{"a headless run", filepath.Join(rolloutDir, "session_meta.exec.json"), "exec"},
+		{"a subagent thread", filepath.Join(rolloutDir, "session_meta.subagent.json"), records.SourceSubagent},
+		{"a rollout that is absent", filepath.Join(rolloutDir, "absent.jsonl"), ""},
+		{"a file that is not a rollout", filepath.Join(rolloutDir, "..", "interactive", "Stop.json"), ""},
+	}
+
+	turns := startTurnProvider(t)
+	for _, tc := range tests {
+		frame, err := json.Marshal(map[string]string{
+			"hook_event_name": "SessionStart",
+			"session_id":      interactiveSessionID,
+			"cwd":             interactiveDir,
+			"transcript_path": tc.rollout,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sendHook(t, frame)
+	}
+
+	got := turns.await(t, len(tests))
+	for i, tc := range tests {
+		if got[i].Source != tc.wantSource {
+			t.Errorf("%s: Source = %q, want %q", tc.name, got[i].Source, tc.wantSource)
+		}
+	}
+}
+
+// TestSendHook_CutsLongPrompt sends a prompt that is above the frame limit of
+// the listener: it arrives only if the sender cuts it.
+func TestSendHook_CutsLongPrompt(t *testing.T) {
+	turns := startTurnProvider(t)
+	frame, err := json.Marshal(map[string]string{
+		"hook_event_name": "UserPromptSubmit",
+		"session_id":      interactiveSessionID,
+		"cwd":             interactiveDir,
+		"prompt":          strings.Repeat("é", 1<<20),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sendHook(t, frame)
+
+	prompt := turns.await(t, 1)[0].Text
+	if len(prompt) != hookipc.MaxTurnTextBytes {
+		t.Errorf("prompt has %d bytes, want %d", len(prompt), hookipc.MaxTurnTextBytes)
+	}
+	if !utf8.ValidString(prompt) {
+		t.Error("cut prompt is not valid UTF-8")
 	}
 }

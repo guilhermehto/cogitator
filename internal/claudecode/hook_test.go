@@ -1,12 +1,19 @@
 package claudecode_test
 
 import (
+	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/guilhermehto/cogitator/internal/claudecode"
+	"github.com/guilhermehto/cogitator/internal/harness"
+	"github.com/guilhermehto/cogitator/internal/hookipc"
+	"github.com/guilhermehto/cogitator/internal/provider"
+	"github.com/guilhermehto/cogitator/internal/records"
 )
 
 // shortXDGDir creates a short directory path suitable for use as XDG_RUNTIME_DIR
@@ -363,5 +370,268 @@ func TestHookEvent_Notification_PermissionPrompt(t *testing.T) {
 	}
 	if !ev.HasPermission() {
 		t.Error("Notification/permission_prompt HasPermission() = false, want true")
+	}
+}
+
+const (
+	fixtureSessionID  = "00000000-0000-4000-8000-000000000001"
+	fixtureDir        = "/tmp/spike/cc"
+	fixtureTranscript = "/Users/user/.claude/projects/-tmp-spike-cc/00000000-0000-4000-8000-000000000001.jsonl"
+)
+
+// hookFixture returns the captured payload of event from testdata/hooks/<run>.
+func hookFixture(t *testing.T, run, event string) []byte {
+	t.Helper()
+
+	payload, err := os.ReadFile(filepath.Join("testdata", "hooks", run, event+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return payload
+}
+
+func parseHookFixture(t *testing.T, run, event string) claudecode.HookEvent {
+	t.Helper()
+
+	ev, err := claudecode.ParseHookEvent(hookFixture(t, run, event))
+	if err != nil {
+		t.Fatalf("ParseHookEvent(%s/%s): %v", run, event, err)
+	}
+	return ev
+}
+
+func TestParseHookEvent_InteractiveFixturesCarryTurnFields(t *testing.T) {
+	tests := []struct {
+		event      string
+		wantPrompt string
+		wantReply  string
+		wantSource string
+	}{
+		{event: "SessionStart", wantSource: "startup"},
+		{event: "UserPromptSubmit", wantPrompt: "Reply with the word ok"},
+		{event: "Stop", wantReply: "ok"},
+		{event: "SessionEnd"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.event, func(t *testing.T) {
+			ev := parseHookFixture(t, "interactive", tc.event)
+
+			if ev.Prompt != tc.wantPrompt {
+				t.Errorf("Prompt = %q, want %q", ev.Prompt, tc.wantPrompt)
+			}
+			if ev.LastAssistantMessage != tc.wantReply {
+				t.Errorf("LastAssistantMessage = %q, want %q", ev.LastAssistantMessage, tc.wantReply)
+			}
+			if ev.Source != tc.wantSource {
+				t.Errorf("Source = %q, want %q", ev.Source, tc.wantSource)
+			}
+			if ev.TranscriptPath != fixtureTranscript {
+				t.Errorf("TranscriptPath = %q, want %q", ev.TranscriptPath, fixtureTranscript)
+			}
+			if ev.Child {
+				t.Error("Child = true, want false for an event of the session itself")
+			}
+		})
+	}
+}
+
+func TestParseHookEvent_SubagentEventsAreChildren(t *testing.T) {
+	for _, event := range []string{"03-SubagentStart", "07-PreToolUse-Read", "10-SubagentStop"} {
+		if ev := parseHookFixture(t, "subagent", event); !ev.Child {
+			t.Errorf("%s: Child = false, want true for a payload with agent_id", event)
+		}
+	}
+}
+
+func TestParseHookEvent_EntrypointIsTheStamp(t *testing.T) {
+	unstamped := parseHookFixture(t, "interactive", "Stop")
+	if unstamped.Entrypoint != "" {
+		t.Errorf("Entrypoint = %q, want empty for a payload with no stamp", unstamped.Entrypoint)
+	}
+
+	stamped, err := claudecode.ParseHookEvent(hookipc.StampTurnFields(hookFixture(t, "interactive", "Stop"), "sdk-cli"))
+	if err != nil {
+		t.Fatalf("ParseHookEvent: %v", err)
+	}
+	if stamped.Entrypoint != "sdk-cli" {
+		t.Errorf("Entrypoint = %q, want sdk-cli", stamped.Entrypoint)
+	}
+}
+
+// TestSendHook_StampsEntrypointOfHookProcess sends a real payload down the
+// hook path with the environment that Claude Code gives a hook process.
+func TestSendHook_StampsEntrypointOfHookProcess(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", shortXDGDir(t))
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+
+	frames := make(chan []byte, 1)
+	cleanup, err := claudecode.ListenHooks(context.Background(), func(raw []byte) { frames <- raw }, nil)
+	if err != nil {
+		t.Fatalf("ListenHooks: %v", err)
+	}
+	defer cleanup()
+
+	if err := claudecode.SendHook(context.Background(), bytes.NewReader(hookFixture(t, "interactive", "UserPromptSubmit"))); err != nil {
+		t.Fatalf("SendHook: %v", err)
+	}
+
+	select {
+	case frame := <-frames:
+		ev, err := claudecode.ParseHookEvent(frame)
+		if err != nil {
+			t.Fatalf("ParseHookEvent: %v", err)
+		}
+		if ev.Entrypoint != "cli" {
+			t.Errorf("Entrypoint = %q, want cli", ev.Entrypoint)
+		}
+		if ev.Prompt != "Reply with the word ok" {
+			t.Errorf("Prompt = %q, want the prompt of the payload", ev.Prompt)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the frame")
+	}
+}
+
+// turnRecorder is a provider.TurnSink that keeps each event it gets.
+type turnRecorder struct {
+	turns []provider.TurnEvent
+}
+
+func (r *turnRecorder) Turn(turn provider.TurnEvent) {
+	r.turns = append(r.turns, turn)
+}
+
+// newTurnProvider returns a provider with no transcripts that sends its turn
+// events to the returned recorder.
+func newTurnProvider(t *testing.T) (*claudecode.Provider, *turnRecorder) {
+	t.Helper()
+
+	p := claudecode.NewProvider(t.TempDir(), 10*time.Second, 30*time.Minute, nil)
+	turns := &turnRecorder{}
+	p.SetTurnSink(turns)
+	return p, turns
+}
+
+func TestProvider_InteractiveFixturesSendTurnEvents(t *testing.T) {
+	p, turns := newTurnProvider(t)
+	before := time.Now()
+
+	for _, event := range []string{"SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"} {
+		p.HandleHookFrameForTest(hookipc.StampTurnFields(hookFixture(t, "interactive", event), "cli"), &hookSink{})
+	}
+
+	want := []struct {
+		kind provider.TurnKind
+		text string
+	}{
+		{provider.TurnStart, ""},
+		{provider.TurnPrompt, "Reply with the word ok"},
+		{provider.TurnReply, "ok"},
+		{provider.TurnEnd, ""},
+	}
+	if len(turns.turns) != len(want) {
+		t.Fatalf("got %d turn events, want %d", len(turns.turns), len(want))
+	}
+
+	for i, turn := range turns.turns {
+		if turn.Kind != want[i].kind {
+			t.Errorf("event %d: Kind = %q, want %q", i, turn.Kind, want[i].kind)
+		}
+		if turn.Text != want[i].text {
+			t.Errorf("event %d: Text = %q, want %q", i, turn.Text, want[i].text)
+		}
+		if turn.Harness != harness.KindClaudeCode {
+			t.Errorf("event %d: Harness = %q, want %q", i, turn.Harness, harness.KindClaudeCode)
+		}
+		if turn.SessionID != fixtureSessionID {
+			t.Errorf("event %d: SessionID = %q, want %q", i, turn.SessionID, fixtureSessionID)
+		}
+		if turn.Dir != fixtureDir {
+			t.Errorf("event %d: Dir = %q, want %q", i, turn.Dir, fixtureDir)
+		}
+		if turn.TranscriptPath != fixtureTranscript {
+			t.Errorf("event %d: TranscriptPath = %q, want %q", i, turn.TranscriptPath, fixtureTranscript)
+		}
+		if turn.Source != "cli" {
+			t.Errorf("event %d: Source = %q, want the stamped entrypoint cli", i, turn.Source)
+		}
+		if turn.At.Before(before) {
+			t.Errorf("event %d: At = %v, want the time of the frame", i, turn.At)
+		}
+	}
+}
+
+func TestProvider_OtherEventsSendNoTurnEvent(t *testing.T) {
+	p, turns := newTurnProvider(t)
+
+	for _, event := range []string{
+		"02-PreToolUse-Agent",
+		"03-SubagentStart",
+		"04-PostToolUse-Agent",
+		"06-SubagentStop",
+		"07-PreToolUse-Read",
+		"08-PostToolUse-Read",
+	} {
+		p.HandleHookFrameForTest(hookFixture(t, "subagent", event), &hookSink{})
+	}
+	for _, event := range []string{"Notification", "PermissionRequest"} {
+		p.HandleHookFrameForTest(
+			[]byte(`{"hook_event_name":"`+event+`","session_id":"`+fixtureSessionID+`","cwd":"`+fixtureDir+`","notification_type":"permission_prompt"}`),
+			&hookSink{},
+		)
+	}
+
+	if len(turns.turns) != 0 {
+		t.Errorf("got %d turn events, want none: %+v", len(turns.turns), turns.turns)
+	}
+}
+
+func TestProvider_TurnEventSourceIsTheSessionClass(t *testing.T) {
+	stop := `{"hook_event_name":"Stop","session_id":"` + fixtureSessionID + `","cwd":"` + fixtureDir + `"`
+
+	tests := []struct {
+		name       string
+		frame      string
+		wantSource string
+	}{
+		{"an interactive session", stop + `,"cogitator_entrypoint":"cli"}`, "cli"},
+		{"a headless run", stop + `,"cogitator_entrypoint":"sdk-cli"}`, "sdk-cli"},
+		{"a subagent", stop + `,"cogitator_entrypoint":"cli","agent_id":"a0000000000000006"}`, records.SourceSubagent},
+		{"a frame with no stamp", stop + `}`, ""},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p, turns := newTurnProvider(t)
+
+			p.HandleHookFrameForTest([]byte(tc.frame), &hookSink{})
+
+			if len(turns.turns) != 1 {
+				t.Fatalf("got %d turn events, want 1", len(turns.turns))
+			}
+			if got := turns.turns[0].Source; got != tc.wantSource {
+				t.Errorf("Source = %q, want %q", got, tc.wantSource)
+			}
+		})
+	}
+}
+
+// TestProvider_TurnEventNeedsSessionIDOfPayload covers a frame whose session
+// the provider finds by directory: the status update still goes out, but a
+// record must not hold a guessed session.
+func TestProvider_TurnEventNeedsSessionIDOfPayload(t *testing.T) {
+	p, turns := newTurnProvider(t)
+	sink := &hookSink{}
+	p.HandleHookFrameForTest(hookFixture(t, "interactive", "SessionStart"), sink)
+	startTurns := len(turns.turns)
+
+	p.HandleHookFrameForTest([]byte(`{"hook_event_name":"Stop","cwd":"`+fixtureDir+`","last_assistant_message":"ok"}`), sink)
+
+	if len(sink.updates) != 2 {
+		t.Fatalf("got %d status updates, want 2: the directory lookup must still find the session", len(sink.updates))
+	}
+	if len(turns.turns) != startTurns {
+		t.Errorf("got %d turn events after the frame with no session_id, want %d", len(turns.turns), startTurns)
 	}
 }

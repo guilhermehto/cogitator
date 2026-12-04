@@ -35,10 +35,15 @@ var ErrListenerOwned = hookipc.ErrListenerOwned
 var ErrListenerUnavailable = hookipc.ErrListenerUnavailable
 
 // SendHook reads all bytes from stdin, dials the codex hook socket, and writes
-// a length-framed message. It delegates to hookipc.SendHook with the codex
-// socket path.
+// a length-framed message. The payload goes out with its prompt and its reply
+// cut to a frame-safe size. It delegates to hookipc.SendTurnHook with the
+// codex socket path.
+//
+// The payload gets no entrypoint: the hook environment has no Codex variable,
+// and a shared Codex daemon has the environment of its start. The class of a
+// session comes from its rollout. See testdata/hooks/README.md.
 func SendHook(ctx context.Context, stdin io.Reader) error {
-	return hookipc.SendHook(ctx, HookSocketPath(), stdin)
+	return hookipc.SendTurnHook(ctx, HookSocketPath(), stdin, "")
 }
 
 // WriteFrame writes a length-prefixed frame to w. It delegates to
@@ -63,6 +68,9 @@ func ReadFrame(r io.Reader) ([]byte, error) {
 //   - session_id      — the session identifier
 //   - cwd             — the working directory for the session
 //   - transcript_path — the rollout file of the session
+//   - source          — present on session_start events (e.g. "startup")
+//   - prompt          — present on user_prompt_submit events
+//   - last_assistant_message — present on stopped events
 //
 // The parser is defensive: it tries multiple candidate field names for each
 // logical field so that a single correction here fixes all callers.
@@ -96,6 +104,16 @@ type HookEvent struct {
 	// same cwd to write the thread title. It has no rollout, so its
 	// transcript_path is JSON null. See testdata/hooks/README.md.
 	IsTitleSession bool
+
+	// Prompt is the text of a user_prompt_submit event.
+	Prompt string
+
+	// LastAssistantMessage is the last reply, present on stopped events.
+	LastAssistantMessage string
+
+	// Source is the start reason of a session_start event (e.g. "startup").
+	// It is not the kind of session; line 1 of the rollout tells that.
+	Source string
 }
 
 // hookEventNames maps both PascalCase and snake_case wire names to a canonical
@@ -190,6 +208,9 @@ func ParseHookEvent(raw []byte) (HookEvent, error) {
 
 	ev.PaneID = hookipc.PaneID(m)
 	ev.TranscriptPath, ev.IsTitleSession = transcriptPath(m)
+	ev.Prompt = hookipc.StringField(m, "prompt")
+	ev.LastAssistantMessage = hookipc.StringField(m, "last_assistant_message")
+	ev.Source = hookipc.StringField(m, "source")
 
 	return ev, nil
 }

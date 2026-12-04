@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 
 	"github.com/guilhermehto/cogitator/internal/hookipc"
 )
@@ -36,11 +37,17 @@ var ErrListenerOwned = hookipc.ErrListenerOwned
 // can check it without importing hookipc directly.
 var ErrListenerUnavailable = hookipc.ErrListenerUnavailable
 
+// entrypointEnv is the variable Claude Code sets in each hook process: "cli"
+// for an interactive session, "sdk-cli" for `claude -p`. The payload has no
+// such field. See testdata/hooks/README.md.
+const entrypointEnv = "CLAUDE_CODE_ENTRYPOINT"
+
 // SendHook reads all bytes from stdin, dials the Claude Code hook socket, and
-// writes a length-framed message. It delegates to hookipc.SendHook with the
-// claude socket path.
+// writes a length-framed message. The payload goes out with the entrypoint of
+// the session and with its prompt and its reply cut to a frame-safe size. It
+// delegates to hookipc.SendTurnHook with the claude socket path.
 func SendHook(ctx context.Context, stdin io.Reader) error {
-	return hookipc.SendHook(ctx, HookSocketPath(), stdin)
+	return hookipc.SendTurnHook(ctx, HookSocketPath(), stdin, os.Getenv(entrypointEnv))
 }
 
 // ListenHooks binds the Claude Code hook socket and calls handler for each
@@ -62,6 +69,11 @@ func ListenHooks(ctx context.Context, handler func(raw []byte), logger *slog.Log
 //   - cwd               — the working directory for the session
 //   - notification_type  — present on Notification events (e.g. "permission_prompt")
 //   - tool_name          — present on PreToolUse/PostToolUse events
+//   - transcript_path    — the transcript file of the session
+//   - source             — present on SessionStart events (e.g. "startup")
+//   - prompt             — present on UserPromptSubmit events
+//   - last_assistant_message — present on Stop events
+//   - agent_id           — present on each event of a subagent
 //
 // The parser is defensive: it tries multiple candidate field names for each
 // logical field so that a single correction here fixes all callers.
@@ -94,6 +106,29 @@ type HookEvent struct {
 
 	// PaneID is the multiplexer pane the hook ran in, if stamped.
 	PaneID string
+
+	// Prompt is the text of a UserPromptSubmit event. Claude Code also sends
+	// the report of a subagent as a prompt; it starts with "<agent-message ".
+	Prompt string
+
+	// LastAssistantMessage is the last reply, present on Stop events.
+	LastAssistantMessage string
+
+	// TranscriptPath is the transcript file of the session. The file is absent
+	// until the first Stop.
+	TranscriptPath string
+
+	// Source is the start reason of a SessionStart event (e.g. "startup"). It
+	// is not the kind of session; Entrypoint is.
+	Source string
+
+	// Entrypoint is how Claude Code was started, if stamped: "cli" for an
+	// interactive session, "sdk-cli" for `claude -p`.
+	Entrypoint string
+
+	// Child is true for an event of a subagent: the payload carries agent_id.
+	// A subagent shares the session_id and the transcript of its parent.
+	Child bool
 }
 
 // hookEventNames maps both PascalCase and snake_case wire names to a canonical
@@ -196,6 +231,12 @@ func ParseHookEvent(raw []byte) (HookEvent, error) {
 	}
 
 	ev.PaneID = hookipc.PaneID(m)
+	ev.Prompt = hookipc.StringField(m, "prompt")
+	ev.LastAssistantMessage = hookipc.StringField(m, "last_assistant_message")
+	ev.TranscriptPath = hookipc.StringField(m, "transcript_path")
+	ev.Source = hookipc.StringField(m, "source")
+	ev.Entrypoint = hookipc.Entrypoint(m)
+	ev.Child = hookipc.StringField(m, "agent_id") != ""
 
 	return ev, nil
 }

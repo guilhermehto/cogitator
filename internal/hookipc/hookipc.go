@@ -5,6 +5,7 @@
 package hookipc
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -296,6 +298,18 @@ func serveConn(conn net.Conn, handler func(raw []byte), logger *slog.Logger) {
 // hook ran in, which tells sibling sessions in one directory apart.
 const PaneIDField = "cogitator_pane_id"
 
+// EntrypointField is the payload key StampTurnFields adds: how the harness
+// was started, which only the environment of the hook process knows.
+const EntrypointField = "cogitator_entrypoint"
+
+// MaxTurnTextBytes is the most bytes StampTurnFields keeps of a prompt or of
+// a reply. Both are free text of any size, and a frame above maxFrameSize is
+// refused.
+const MaxTurnTextBytes = 16 << 10
+
+// turnTextFields are the payload keys that hold a prompt or a reply.
+var turnTextFields = []string{"prompt", "last_assistant_message"}
+
 // StampPaneID returns payload with PaneIDField set to paneID. A payload that
 // is not a JSON object, or an empty paneID, is returned unchanged.
 func StampPaneID(payload []byte, paneID string) []byte {
@@ -303,32 +317,103 @@ func StampPaneID(payload []byte, paneID string) []byte {
 		return payload
 	}
 
+	return editFields(payload, func(fields map[string]json.RawMessage) bool {
+		return setStringField(fields, PaneIDField, paneID)
+	})
+}
+
+// StampTurnFields returns payload with EntrypointField set to entrypoint, and
+// with its prompt and its reply cut to MaxTurnTextBytes at a rune boundary.
+// An empty entrypoint adds no field. A payload that is not a JSON object, or
+// one that needs no change, is returned unchanged.
+func StampTurnFields(payload []byte, entrypoint string) []byte {
+	return editFields(payload, func(fields map[string]json.RawMessage) bool {
+		changed := entrypoint != "" && setStringField(fields, EntrypointField, entrypoint)
+
+		for _, key := range turnTextFields {
+			if cutTextField(fields, key) {
+				changed = true
+			}
+		}
+		return changed
+	})
+}
+
+// editFields returns payload after edit changed its fields. A payload that is
+// not a JSON object, or one that edit left alone, is returned unchanged.
+func editFields(payload []byte, edit func(fields map[string]json.RawMessage) (changed bool)) []byte {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(payload, &fields); err != nil || fields == nil {
 		return payload
 	}
 
-	value, err := json.Marshal(paneID)
-	if err != nil {
+	if !edit(fields) {
 		return payload
 	}
-	fields[PaneIDField] = value
 
-	stamped, err := json.Marshal(fields)
+	edited, err := json.Marshal(fields)
 	if err != nil {
 		return payload
 	}
-	return stamped
+	return edited
+}
+
+func setStringField(fields map[string]json.RawMessage, key, value string) (set bool) {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return false
+	}
+
+	fields[key] = encoded
+	return true
+}
+
+// cutTextField cuts the text at key to MaxTurnTextBytes and reports whether
+// it did. A value that is not a string stays as it is.
+func cutTextField(fields map[string]json.RawMessage, key string) (cut bool) {
+	text := StringField(fields, key)
+	if len(text) <= MaxTurnTextBytes {
+		return false
+	}
+
+	end := MaxTurnTextBytes
+	for end > 0 && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return setStringField(fields, key, text[:end])
+}
+
+// StringField returns the string at key of a decoded hook payload, or "" when
+// the key is absent or its value is not a string.
+func StringField(fields map[string]json.RawMessage, key string) string {
+	var value string
+	if err := json.Unmarshal(fields[key], &value); err != nil {
+		return ""
+	}
+	return value
 }
 
 // PaneID returns the pane StampPaneID recorded in a decoded hook payload, or
 // "" when there is none.
 func PaneID(fields map[string]json.RawMessage) string {
-	var paneID string
-	if err := json.Unmarshal(fields[PaneIDField], &paneID); err != nil {
-		return ""
+	return StringField(fields, PaneIDField)
+}
+
+// Entrypoint returns the entrypoint StampTurnFields recorded in a decoded
+// hook payload, or "" when there is none.
+func Entrypoint(fields map[string]json.RawMessage) string {
+	return StringField(fields, EntrypointField)
+}
+
+// SendTurnHook is SendHook for a harness whose hooks feed the session
+// records: it sends the payload after StampTurnFields.
+func SendTurnHook(ctx context.Context, sockPath string, stdin io.Reader, entrypoint string) error {
+	payload, err := io.ReadAll(stdin)
+	if err != nil {
+		return fmt.Errorf("hookipc: read stdin: %w", err)
 	}
-	return paneID
+
+	return SendHook(ctx, sockPath, bytes.NewReader(StampTurnFields(payload, entrypoint)))
 }
 
 // SendHook reads all bytes from stdin, dials the Unix-domain socket at
