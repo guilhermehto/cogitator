@@ -297,18 +297,14 @@ type wsWorkspaceCreatedMsg struct {
 	err  error
 }
 
-// createWorkspaceCmd creates an empty workspace named name via store and
-// reports the outcome as a wsWorkspaceCreatedMsg. store may be nil (no
-// workspace store wired, e.g. --demo or a zero-value model in tests).
+// createWorkspaceCmd creates an empty workspace named name via
+// launch.CreateWorkspace, under the workspace mutation lock, and reports the
+// outcome as a wsWorkspaceCreatedMsg. store may be nil (no workspace store
+// wired, e.g. --demo or a zero-value model in tests).
 func createWorkspaceCmd(store storeOps, name string) tea.Cmd {
 	return workspaceMutationCmd(func() tea.Msg {
-		if store == nil {
-			return wsWorkspaceCreatedMsg{name: name, err: fmt.Errorf("workspace store is not available")}
-		}
-		if _, err := store.AddWorkspace(name); err != nil {
-			return wsWorkspaceCreatedMsg{name: name, err: err}
-		}
-		return wsWorkspaceCreatedMsg{name: name}
+		_, err := launch.CreateWorkspace(store, name, nil)
+		return wsWorkspaceCreatedMsg{name: name, err: err}
 	})
 }
 

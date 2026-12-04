@@ -45,6 +45,8 @@ type Options struct {
 	Actions chan<- agentfeed.Action
 	// Dispatch holds the seams of the operation dispatch.
 	Dispatch DispatchOptions
+	// Workspaces holds the seams of the operations on workspaces.
+	Workspaces WorkspaceOptions
 }
 
 // Service runs the write operations. Its methods are safe for concurrent
@@ -56,6 +58,7 @@ type Service struct {
 	actions chan<- agentfeed.Action
 
 	dispatcher *dispatcher
+	workspaces WorkspaceOptions
 
 	// writes lets one operation at a time read the records and then change
 	// them, so a rule that it checked still holds when it writes.
@@ -77,6 +80,7 @@ func New(opts Options) *Service {
 		live:       live,
 		actions:    opts.Actions,
 		dispatcher: newDispatcher(opts),
+		workspaces: opts.Workspaces.withDefaults(),
 	}
 }
 
@@ -90,6 +94,8 @@ func (s *Service) Call(ctx context.Context, op string, args json.RawMessage, cli
 		return s.jump(ctx, args, client)
 	case OpDispatch:
 		return s.dispatcher.call(ctx, args)
+	case OpWorkspaceCreate:
+		return s.createWorkspace(args)
 	}
 	return nil, agentfeed.UnknownOp(op)
 }

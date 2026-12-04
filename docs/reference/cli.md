@@ -105,8 +105,8 @@ See [tmux integration](/guide/tmux#setup) for details. All `pick` and `next` fla
 These commands are for an agent (or a script) that asks what each session is for. They read
 the session records in `$XDG_STATE_HOME/cogitator/records` (`~/.local/state/cogitator/records`
 when unset) in their own process, so they also answer when the TUI is closed. A command that
-changes state (`sessions link`, `dispatch`) or moves the focus (`jump`) needs the running
-TUI. They never start the TUI and never ask for input. Flags and words can come in any order:
+changes state (`sessions link`, `dispatch`, `workspaces create`) or moves the focus (`jump`)
+needs the running TUI. They never start the TUI and never ask for input. Flags and words can come in any order:
 `cogitator sessions --limit 2 list` is `cogitator sessions list --limit 2`.
 
 - `cogitator sessions list [--limit N] [--since DUR] [--repo R] [--task TRACKER:ID] [--live]`:
@@ -128,6 +128,8 @@ TUI. They never start the TUI and never ask for input. Flags and words can come 
 - `cogitator dispatch --name NAME (--repo R ... | --workspace W [--repo R ...]) [--branch B] [--harness K] [--prompt TEXT | --prompt-file PATH|-] [--task TRACKER:ID] [--task-title T] [--task-url U] [--purpose TEXT] [--key KEY] [--dry-run] [--wait DUR]`:
   starts a new session in a new worktree or a new workspace session, with a first prompt,
   and moves the focus of no client. See [Dispatch](#dispatch).
+- `cogitator workspaces create --name NAME --repo R [--repo R ...]`: adds a workspace with
+  its member repositories. See [Workspaces](#workspaces).
 
 A **handle** is `<harness>:<session-id>`, matched exactly, or an absolute directory. There
 is no prefix match and no short form; each row carries its handle. A directory names its
@@ -371,6 +373,37 @@ The candidates of a `dispatch` error are short objects: `{"repo"}` for `ambiguou
 `{"name", "repos"}` for the workspace errors, and `{"handle", "dir", "name"}` for
 `place_taken`.
 
+### Workspaces
+
+`workspaces create` adds one workspace with its member repositories, as `N` and the
+membership editor of the Workspaces view do. The TUI is the only writer of
+`workspaces.json`, so the command sends the change to the running TUI and prints the
+workspace that the TUI gives back. With the TUI closed it changes nothing and returns
+`not_running`. It creates no session: `dispatch --workspace NAME` does that.
+
+- `--name NAME` is necessary. cogitator never changes it. The directory of each session of
+  the workspace has the slug of the name, so a name with no letter and no digit is
+  `name_invalid`, as is a name that starts or ends with a space or holds a control
+  character. A name that a workspace has already is `workspace_exists`, with that workspace
+  in `error.candidates`.
+- `--repo R` names a member, as for [`dispatch`](#dispatch): an absolute path, a relative
+  path (the command makes it absolute), or the exact base name of one configured
+  repository. The option is necessary and can come more than one time; the members keep
+  that order. No match is `unknown_repo`, with no candidates. A base name of 2 or more
+  repositories is `ambiguous_repo`, with those repositories in `error.candidates`.
+  cogitator never selects a repository from a list. Each `--repo` is checked before the
+  first change, so these errors change nothing.
+
+```json
+{"ok": true, "schema": 1, "tui": "running",
+  "workspace": {"name": "frontend", "repos": ["/src/web", "/src/docs"]}}
+```
+
+A create rolls nothing back. `create_failed` means that the TUI could not write the
+workspace or one of its members. It carries `error.state`:
+`{"workspace": "frontend", "exists": true, "repos": ["/src/web"]}` tells that the workspace
+exists and which members it has.
+
 ### Exit codes
 
 The exit code is the class of the outcome, so a caller can branch without a parse.
@@ -383,12 +416,13 @@ The exit code is the class of the outcome, so a caller can branch without a pars
 | 3    | `unavailable` | the command needs the TUI and cannot reach it              | `not_running`, `unreachable`, `tui_outdated` |
 | 4    | `not_found`   | no session or no workspace has this name                   | `unknown_handle`, `unknown_workspace` |
 | 5    | `ambiguous`   | `error.candidates` lists the choices                       | `ambiguous_handle`, `ambiguous_repo`, `ambiguous_workspace` |
-| 6    | `refused`     | a rule refused the request; nothing changed                | `duplicate_task`, `dir_gone`, `unknown_repo`, `repo_not_member`, `no_workspace`, `place_taken`, `no_harness`, `unsupported_harness`, `no_mux` |
+| 6    | `refused`     | a rule refused the request; nothing changed                | `duplicate_task`, `dir_gone`, `unknown_repo`, `repo_not_member`, `no_workspace`, `place_taken`, `workspace_exists`, `no_harness`, `unsupported_harness`, `no_mux` |
 | 7    | `retry`       | busy; the same command is safe to run again                | `busy`, `pending`             |
 
 `sessions list`, `sessions search`, `sessions show` and `standup` return only `internal`,
 `bad_args`, `unknown_handle` and `ambiguous_handle`. The other codes come from a command
-that needs the running TUI, such as `sessions link`, `jump` and `dispatch`:
+that needs the running TUI, such as `sessions link`, `jump`, `dispatch` and
+`workspaces create`:
 
 - `not_running`: no TUI serves the feed socket. Start cogitator.
 - `unreachable`: this process must not connect to the feed socket (a sandbox, for example).
@@ -403,14 +437,18 @@ that needs the running TUI, such as `sessions link`, `jump` and `dispatch`:
 - `write_failed`: the TUI could not write the record file.
 - `launch_failed`: the TUI could not launch the session of a `jump` or of a `dispatch`.
   `message` holds the error of the multiplexer.
-- `create_failed`: the TUI could not create the directory of a `dispatch`.
-- `name_invalid`: the name or the branch of a `dispatch` cannot be a git branch.
+- `create_failed`: the TUI could not create the directory of a `dispatch`, or could not
+  write the workspace of a `workspaces create`.
+- `name_invalid`: the name or the branch of a `dispatch` cannot be a git branch, or the
+  name of a `workspaces create` cannot be a workspace name.
 - `prompt_too_large`: the first prompt of a `dispatch` has more than 16 KiB.
 - `unknown_repo`, `ambiguous_repo`: a `--repo` names no configured repository, or 2 or
-  more. `unknown_repo` is also a configured repository whose directory is gone.
+  more. For a `dispatch`, `unknown_repo` is also a configured repository whose directory is
+  gone.
 - `unknown_workspace`, `ambiguous_workspace`, `no_workspace`, `repo_not_member`: the
   repositories and the workspace of a `dispatch` name no one workspace.
 - `place_taken`: the directory or the branch of a `dispatch` is in use.
+- `workspace_exists`: a workspace has the name of a `workspaces create` already.
 - `no_harness`, `unsupported_harness`: a `dispatch` names no harness and the config has no
   default, or the harness is not known or cannot take a first prompt.
 - `no_mux`: the TUI runs in no terminal multiplexer, so it can open no window.

@@ -251,6 +251,32 @@ func TestRoutesDispatchWithoutStartingTUI(t *testing.T) {
 	}
 }
 
+func TestRoutesWorkspacesWithoutStartingTUI(t *testing.T) {
+	p, calls, out := newTestProgram(t, true)
+	row := slices.IndexFunc(p.subcommands, func(sub subcommand) bool { return sub.name == "workspaces" })
+	if row < 0 {
+		t.Fatalf("subcommands = %v, want workspaces", p.subcommands)
+	}
+	// The real handler exits the process, so only the route is under test.
+	p.subcommands[row].run = func(args []string) {
+		calls.subcommand = append(calls.subcommand, args)
+	}
+	workspacesArgs := []string{"create", "--name", "frontend", "--repo", "web", "--repo", "docs"}
+
+	routedCode := p.run(append([]string{"workspaces"}, workspacesArgs...))
+	unknownCode := p.run([]string{"workspace"})
+
+	if routedCode != 0 || len(calls.subcommand) != 1 || !slices.Equal(calls.subcommand[0], workspacesArgs) {
+		t.Errorf("exit code = %d, handler calls = %v, want 0 and one call with %v", routedCode, calls.subcommand, workspacesArgs)
+	}
+	if calls.tui != 0 {
+		t.Errorf("TUI started %d times, want 0", calls.tui)
+	}
+	if stderr := out.stderr.String(); unknownCode != 2 || !strings.Contains(stderr, "workspaces") {
+		t.Errorf("unknown command: exit code = %d, stderr = %q, want 2 and workspaces in the list", unknownCode, stderr)
+	}
+}
+
 func TestRoutesGuideWithoutStartingTUI(t *testing.T) {
 	p, calls, out := newTestProgram(t, true)
 	row := slices.IndexFunc(p.subcommands, func(sub subcommand) bool { return sub.name == "guide" })

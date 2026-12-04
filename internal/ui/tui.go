@@ -179,14 +179,20 @@ func RunTUI(cfg *config.Config, logger *slog.Logger, version string, bellEnabled
 // answers the write operations, on the session records in sessionRecords. A
 // nil sessionRecords gives operations that report that the TUI has no
 // records. dispatch holds the seams of the operation dispatch, without the
-// record store.
+// record store. The operations on workspaces use its workspace store and its
+// publisher.
 func startControlFeed(ctx context.Context, sockPath string, sessionRecords *records.Store, dispatch control.DispatchOptions, logger *slog.Logger) (holder *agentfeed.Holder, actions <-chan agentfeed.Action, cleanup func()) {
 	queue := make(chan agentfeed.Action, feedActionQueueSize)
 	feedHolder := &agentfeed.Holder{}
 
 	// A nil *records.Store in an interface field is not a nil interface, so
 	// the store goes into the options only when there is one.
-	ops := control.Options{Live: feedHolder.LiveSessions, Actions: queue, Dispatch: dispatch}
+	ops := control.Options{
+		Live:       feedHolder.LiveSessions,
+		Actions:    queue,
+		Dispatch:   dispatch,
+		Workspaces: control.WorkspaceOptions{Store: dispatch.Workspaces, Republish: dispatch.Republish},
+	}
 	if sessionRecords != nil {
 		ops.Writer = sessionRecords
 		ops.Records = sessionRecords
