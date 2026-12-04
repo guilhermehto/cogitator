@@ -173,9 +173,9 @@ type Client struct {
 	sockPath string
 }
 
-// NewClient returns a client for the default feed socket.
+// NewClient returns a client for the running TUI's feed socket.
 func NewClient() Client {
-	return Client{sockPath: SocketPath()}
+	return Client{sockPath: Locate()}
 }
 
 // NewClientAt returns a client for sockPath.

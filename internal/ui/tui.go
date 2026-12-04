@@ -19,7 +19,7 @@ import (
 	"github.com/guilhermehto/cogitator/internal/workspace"
 )
 
-func RunTUI(cfg *config.Config, logger *slog.Logger, bellEnabled, debug bool) error {
+func RunTUI(cfg *config.Config, logger *slog.Logger, version string, bellEnabled, debug bool) error {
 	if cfg == nil {
 		cfg = config.Default()
 	}
@@ -103,11 +103,18 @@ func RunTUI(cfg *config.Config, logger *slog.Logger, bellEnabled, debug bool) er
 	// Wire the workspace store so the Workspaces view can load workspaces.json.
 	m.store = wsStore
 	m.selfPaneID = m.mux.SelfPaneID()
-	feedHolder, feedActions, stopFeed := startAgentFeed(ctx, agentfeed.SocketPath(), logger)
+	feedSocket := agentfeed.SocketPath()
+	feedHolder, feedActions, stopFeed := startAgentFeed(ctx, feedSocket, logger)
 	defer stopFeed()
 	if feedHolder != nil {
 		m.attachFeed(feedHolder, feedActions, m.mux.ListPanes)
 		m.attachBadges(m.mux)
+
+		if withdrawPointer, err := agentfeed.Publish(feedSocket, version); err != nil {
+			logger.Warn("runtime pointer not written; sandboxed shells will not find the feed", "err", err)
+		} else {
+			defer withdrawPointer()
+		}
 	}
 
 	m.agentPreview.theme = queryTheme(logger)

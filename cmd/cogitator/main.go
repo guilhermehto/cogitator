@@ -12,6 +12,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
+	"strings"
+
+	"github.com/charmbracelet/x/term"
 
 	"github.com/guilhermehto/cogitator/internal/agentfeed"
 	"github.com/guilhermehto/cogitator/internal/claudecode"
@@ -49,80 +52,160 @@ func hookStdin() io.Reader {
 	return bytes.NewReader(hookipc.StampPaneID(payload, ui.NewBackend().SelfPaneID()))
 }
 
+const (
+	exitOK     = 0
+	exitFailed = 1
+	exitUsage  = 2
+)
+
+type subcommand struct {
+	name string
+	run  func(args []string)
+}
+
+// subcommands lists every first word cogitator accepts. `<harness>-hook
+// install` wires one harness and `hooks install` every harness found; the bare
+// `<harness>-hook` forwards a hook event from stdin.
+func subcommands() []subcommand {
+	return []subcommand{
+		{"pick", runPickCommand},
+		{"next", runNextCommand},
+		{"agents", runAgentsCommand},
+		{"tmux", runTmuxCommand},
+		{"zellij", runZellijCommand},
+		{"setup", runSetupCommand},
+		{"hooks", runHooksCommand},
+		{"claude-hook", func(args []string) { installOrForwardHook(args, runClaudeHookInstall, claudecode.SendHook) }},
+		{"codex-hook", func(args []string) { installOrForwardHook(args, runCodexHookInstall, codex.SendHook) }},
+		{"omp-hook", func(args []string) { installOrForwardHook(args, runOmpHookInstall, omp.SendHook) }},
+	}
+}
+
+// program holds everything a command line can reach, so a test can route one
+// without starting a TUI.
+type program struct {
+	subcommands []subcommand
+	stdout      io.Writer
+	stderr      io.Writer
+	// interactive reports whether stdin and stdout are both terminals.
+	interactive func() bool
+	tui         func(cfg *config.Config, logger *slog.Logger, version string, bell, debug bool) error
+	status      func(cfg *config.Config, logger *slog.Logger) error
+	demo        func(cfg *config.Config, logger *slog.Logger) error
+}
+
 func main() {
-	// Route subcommands before flag.Parse() so bare subcommand names are not
-	// misinterpreted as unknown flags.
-	if len(os.Args) > 1 && (runHookCommand(os.Args[1], os.Args[2:]) || runSubcommand(os.Args[1], os.Args[2:])) {
-		return
+	cogitator := program{
+		subcommands: subcommands(),
+		stdout:      os.Stdout,
+		stderr:      os.Stderr,
+		interactive: stdioIsTerminal,
+		tui:         ui.RunTUI,
+		status:      ui.RunStatus,
+		demo:        ui.RunDemo,
 	}
 
-	bell := flag.Bool("bell", false, "ring terminal bell on transitions into attention states")
-	status := flag.Bool("status", false, "print a one-shot icons-only attention summary and exit")
-	demo := flag.Bool("demo", false, "run the TUI with a curated synthetic snapshot (for screenshots); no mDNS, no shell-outs")
-	debug := flag.Bool("debug", false, "show diagnostic UI elements (e.g. unreachable-instance footer)")
-	logLevel := flag.String("log-level", "info", "log level: debug|info|warn|error")
-	showVersion := flag.Bool("version", false, "print version and exit")
-	flag.Parse()
+	os.Exit(cogitator.run(os.Args[1:]))
+}
+
+func stdioIsTerminal() bool {
+	return term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd())
+}
+
+// run routes one command line and returns the process exit code.
+func (p program) run(args []string) int {
+	// Route subcommands before parsing flags so bare subcommand names are not
+	// misinterpreted as unknown flags.
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		return p.runSubcommand(args[0], args[1:])
+	}
+
+	flags := flag.NewFlagSet(os.Args[0], flag.ContinueOnError)
+	flags.SetOutput(p.stderr)
+	bell := flags.Bool("bell", false, "ring terminal bell on transitions into attention states")
+	status := flags.Bool("status", false, "print a one-shot icons-only attention summary and exit")
+	demo := flags.Bool("demo", false, "run the TUI with a curated synthetic snapshot (for screenshots); no mDNS, no shell-outs")
+	debug := flags.Bool("debug", false, "show diagnostic UI elements (e.g. unreachable-instance footer)")
+	logLevel := flags.String("log-level", "info", "log level: debug|info|warn|error")
+	showVersion := flags.Bool("version", false, "print version and exit")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitOK
+		}
+
+		return exitUsage
+	}
 
 	if *showVersion {
-		fmt.Println(versionLine())
-		return
+		fmt.Fprintln(p.stdout, versionLine())
+		return exitOK
 	}
 
 	cfg := config.Default()
 	logger, closer, logPath, err := logging.Setup(*logLevel)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
+		fmt.Fprintln(p.stderr, err)
+		return exitUsage
 	}
 	defer closer.Close()
 	logger.Info("logging initialized", "path", logPath, "level", *logLevel)
 
 	if *status {
 		logger.Info("running status mode")
-		if err := ui.RunStatus(cfg, logger); err != nil {
-			fmt.Fprintln(os.Stderr, "mdns:", err)
-			os.Exit(1)
+		if err := p.status(cfg, logger); err != nil {
+			fmt.Fprintln(p.stderr, "mdns:", err)
+			return exitFailed
 		}
-		return
+		return exitOK
 	}
 
 	if *demo {
-		if err := ui.RunDemo(cfg, logger); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+		if err := p.demo(cfg, logger); err != nil {
+			fmt.Fprintln(p.stderr, err)
+			return exitFailed
 		}
-		return
+		return exitOK
+	}
+
+	// A TUI without a terminal cannot be used, and starting one evicts the
+	// TUI that is running. An agent or script lands here, so point it at the
+	// subcommands.
+	if !p.interactive() {
+		fmt.Fprintf(p.stderr, "cogitator: the TUI needs a terminal on stdin and stdout\n%s\n", p.subcommandList())
+		return exitUsage
 	}
 
 	logger.Info("running tui mode", "bell", *bell, "debug", *debug)
-	if err := ui.RunTUI(cfg, logger, *bell, *debug); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+	if err := p.tui(cfg, logger, version, *bell, *debug); err != nil {
+		fmt.Fprintln(p.stderr, err)
+		return exitFailed
 	}
+
+	return exitOK
 }
 
-// runSubcommand runs the terminal subcommands and reports whether name was
-// one.
-func runSubcommand(name string, args []string) bool {
-	switch name {
-	case "pick":
-		runPickCommand(args)
-	case "next":
-		runNextCommand(args)
-	case "tmux":
-		runTmuxCommand(args)
-	case "zellij":
-		runZellijCommand(args)
-	case "setup":
-		runSetupCommand(args)
-	case "agents":
-		runAgentsCommand(args)
-	default:
-		return false
+// runSubcommand runs the subcommand called name. An unknown word is refused
+// instead of falling through to the TUI, which would evict the running one.
+func (p program) runSubcommand(name string, args []string) int {
+	for _, sub := range p.subcommands {
+		if sub.name == name {
+			sub.run(args)
+			return exitOK
+		}
 	}
 
-	return true
+	fmt.Fprintf(p.stderr, "unknown command %s\n%s\n", name, p.subcommandList())
+
+	return exitUsage
+}
+
+func (p program) subcommandList() string {
+	names := make([]string, len(p.subcommands))
+	for i, sub := range p.subcommands {
+		names[i] = sub.name
+	}
+
+	return "subcommands: " + strings.Join(names, ", ")
 }
 
 // runPickCommand shows the agent picker. A missing --client is resolved from
@@ -360,26 +443,6 @@ func commandOutput(name string, args ...string) (string, error) {
 	out, err := exec.Command(name, args...).Output()
 
 	return string(out), err
-}
-
-// runHookCommand routes the hook subcommands and reports whether name was
-// one. `<harness>-hook install` wires one harness and `hooks install` every
-// harness found; the bare `<harness>-hook` forwards a hook event from stdin.
-func runHookCommand(name string, args []string) bool {
-	switch name {
-	case "claude-hook":
-		installOrForwardHook(args, runClaudeHookInstall, claudecode.SendHook)
-	case "codex-hook":
-		installOrForwardHook(args, runCodexHookInstall, codex.SendHook)
-	case "omp-hook":
-		installOrForwardHook(args, runOmpHookInstall, omp.SendHook)
-	case "hooks":
-		runHooksCommand(args)
-	default:
-		return false
-	}
-
-	return true
 }
 
 func installOrForwardHook(args []string, install func([]string), send func(context.Context, io.Reader) error) {

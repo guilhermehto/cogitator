@@ -1,0 +1,194 @@
+package main
+
+import (
+	"bytes"
+	"log/slog"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/guilhermehto/cogitator/internal/config"
+)
+
+// entryCalls records which entry points a command line reached.
+type entryCalls struct {
+	tui        int
+	tuiVersion string
+	status     int
+	demo       int
+	subcommand [][]string
+}
+
+type programOutput struct {
+	stdout bytes.Buffer
+	stderr bytes.Buffer
+}
+
+// newTestProgram returns a program whose entry points only record the call.
+// Its log file goes to a temp state directory.
+func newTestProgram(t *testing.T, interactive bool) (program, *entryCalls, *programOutput) {
+	t.Helper()
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+
+	calls := &entryCalls{}
+	out := &programOutput{}
+	p := program{
+		subcommands: subcommands(),
+		stdout:      &out.stdout,
+		stderr:      &out.stderr,
+		interactive: func() bool { return interactive },
+		tui: func(_ *config.Config, _ *slog.Logger, version string, _, _ bool) error {
+			calls.tui++
+			calls.tuiVersion = version
+
+			return nil
+		},
+		status: func(*config.Config, *slog.Logger) error {
+			calls.status++
+
+			return nil
+		},
+		demo: func(*config.Config, *slog.Logger) error {
+			calls.demo++
+
+			return nil
+		},
+	}
+
+	return p, calls, out
+}
+
+func TestRefusesUnknownCommandWithoutStartingTUI(t *testing.T) {
+	p, calls, out := newTestProgram(t, true)
+
+	code := p.run([]string{"sesions"})
+
+	if code != 2 {
+		t.Errorf("exit code = %d, want 2", code)
+	}
+	if calls.tui != 0 {
+		t.Errorf("TUI started %d times, want 0", calls.tui)
+	}
+
+	stderr := out.stderr.String()
+	if !strings.Contains(stderr, "unknown command sesions") {
+		t.Errorf("stderr = %q, want it to name the unknown command", stderr)
+	}
+	for _, name := range []string{"pick", "next", "agents", "tmux", "zellij", "setup", "hooks", "claude-hook", "codex-hook", "omp-hook"} {
+		if !strings.Contains(stderr, name) {
+			t.Errorf("stderr = %q, want it to list subcommand %q", stderr, name)
+		}
+	}
+}
+
+func TestRunsKnownSubcommandWithItsArguments(t *testing.T) {
+	p, calls, _ := newTestProgram(t, false)
+	p.subcommands = []subcommand{{"pick", func(args []string) {
+		calls.subcommand = append(calls.subcommand, args)
+	}}}
+
+	code := p.run([]string{"pick", "--client", "/dev/ttys001"})
+
+	if code != 0 {
+		t.Errorf("exit code = %d, want 0", code)
+	}
+	if len(calls.subcommand) != 1 || !slices.Equal(calls.subcommand[0], []string{"--client", "/dev/ttys001"}) {
+		t.Errorf("subcommand calls = %v, want one call with the remaining arguments", calls.subcommand)
+	}
+	if calls.tui != 0 {
+		t.Errorf("TUI started %d times, want 0", calls.tui)
+	}
+}
+
+func TestRefusesTUIWithoutTerminal(t *testing.T) {
+	for _, args := range [][]string{nil, {"--bell"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			p, calls, out := newTestProgram(t, false)
+
+			code := p.run(args)
+
+			if code != 2 {
+				t.Errorf("exit code = %d, want 2", code)
+			}
+			if calls.tui != 0 {
+				t.Errorf("TUI started %d times, want 0", calls.tui)
+			}
+
+			stderr := out.stderr.String()
+			if !strings.Contains(stderr, "terminal") || !strings.Contains(stderr, "subcommands: pick, next, agents") {
+				t.Errorf("stderr = %q, want the terminal requirement and the subcommands", stderr)
+			}
+		})
+	}
+}
+
+func TestStartsTUIOnTerminal(t *testing.T) {
+	p, calls, out := newTestProgram(t, true)
+
+	code := p.run(nil)
+
+	if code != 0 {
+		t.Errorf("exit code = %d, want 0", code)
+	}
+	if calls.tui != 1 {
+		t.Errorf("TUI started %d times, want 1", calls.tui)
+	}
+	if calls.tuiVersion != version {
+		t.Errorf("TUI version = %q, want %q", calls.tuiVersion, version)
+	}
+	if out.stderr.Len() != 0 {
+		t.Errorf("stderr = %q, want empty", out.stderr.String())
+	}
+}
+
+func TestOneShotFlagsRunWithoutTerminal(t *testing.T) {
+	tests := []struct {
+		flag string
+		want entryCalls
+	}{
+		{flag: "--status", want: entryCalls{status: 1}},
+		{flag: "--demo", want: entryCalls{demo: 1}},
+		{flag: "--version", want: entryCalls{}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.flag, func(t *testing.T) {
+			p, calls, out := newTestProgram(t, false)
+
+			code := p.run([]string{tt.flag})
+
+			if code != 0 {
+				t.Errorf("exit code = %d, want 0", code)
+			}
+			if calls.status != tt.want.status || calls.demo != tt.want.demo || calls.tui != 0 {
+				t.Errorf("calls = %+v, want %+v", *calls, tt.want)
+			}
+			if out.stderr.Len() != 0 {
+				t.Errorf("stderr = %q, want empty", out.stderr.String())
+			}
+		})
+	}
+}
+
+func TestVersionFlagPrintsVersionLine(t *testing.T) {
+	p, _, out := newTestProgram(t, false)
+
+	p.run([]string{"--version"})
+
+	if got := out.stdout.String(); got != versionLine()+"\n" {
+		t.Errorf("stdout = %q, want the version line", got)
+	}
+}
+
+func TestRejectsUnknownFlagWithoutStartingTUI(t *testing.T) {
+	p, calls, _ := newTestProgram(t, true)
+
+	code := p.run([]string{"--no-such-flag"})
+
+	if code != 2 {
+		t.Errorf("exit code = %d, want 2", code)
+	}
+	if calls.tui != 0 {
+		t.Errorf("TUI started %d times, want 0", calls.tui)
+	}
+}
