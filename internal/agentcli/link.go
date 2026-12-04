@@ -14,19 +14,49 @@ type linkReply struct {
 	Session records.Row `json:"session"`
 }
 
+// taskFlags are the flags that name the task of a session.
+type taskFlags struct {
+	ref   *string
+	title *string
+	url   *string
+}
+
+func bindTask(flags *flag.FlagSet) taskFlags {
+	return taskFlags{
+		ref:   flags.String("task", "", "the task of the session, as TRACKER:ID"),
+		title: flags.String("task-title", "", "the title of the task"),
+		url:   flags.String("task-url", "", "the URL of the task"),
+	}
+}
+
+// parse returns the task that the flags name, and the zero task when they
+// name none. A failure has usage as its hint.
+func (given taskFlags) parse(usage string) (records.Task, *failure) {
+	if *given.ref == "" {
+		if *given.title != "" || *given.url != "" {
+			return records.Task{}, badArgs("--task-title and --task-url need --task", usage)
+		}
+		return records.Task{}, nil
+	}
+
+	task, err := records.ParseTaskRef(*given.ref)
+	if err != nil {
+		return records.Task{}, badArgs("--task must be TRACKER:ID", usage)
+	}
+
+	task.Title, task.URL = *given.title, *given.url
+	return task, nil
+}
+
 type linkFlags struct {
-	task      *string
-	taskTitle *string
-	taskURL   *string
+	task      taskFlags
 	purpose   *string
 	clearTask *bool
 }
 
 func (c CLI) bindLink(flags *flag.FlagSet) runFunc {
 	given := linkFlags{
-		task:      flags.String("task", "", "the task of the session, as TRACKER:ID"),
-		taskTitle: flags.String("task-title", "", "the title of the task"),
-		taskURL:   flags.String("task-url", "", "the URL of the task"),
+		task:      bindTask(flags),
 		purpose:   flags.String("purpose", "", "what the session is for"),
 		clearTask: flags.Bool("clear-task", false, "remove the task of the session"),
 	}
@@ -42,7 +72,7 @@ func (c CLI) bindLink(flags *flag.FlagSet) runFunc {
 		}
 
 		var linked control.LinkResult
-		if failed := c.write(ctx, control.OpLink, args, &linked); failed != nil {
+		if failed := c.write(ctx, control.OpLink, args, agentfeed.DefaultWait, &linked); failed != nil {
 			return nil, failed
 		}
 		return linkReply{okHeader: ok(agentfeed.Running), Session: linked.Session}, nil
@@ -52,19 +82,9 @@ func (c CLI) bindLink(flags *flag.FlagSet) runFunc {
 func (given linkFlags) args(handle string) (control.LinkArgs, *failure) {
 	args := control.LinkArgs{Handle: handle, ClearTask: *given.clearTask, Purpose: *given.purpose}
 
-	describesTask := *given.taskTitle != "" || *given.taskURL != ""
-	if *given.task == "" && describesTask {
-		return args, badArgs("--task-title and --task-url need --task", sessionsUsage)
-	}
-
-	if *given.task != "" {
-		task, err := records.ParseTaskRef(*given.task)
-		if err != nil {
-			return args, badArgs("--task must be TRACKER:ID", sessionsUsage)
-		}
-
-		task.Title, task.URL = *given.taskTitle, *given.taskURL
-		args.Task = task
+	var failed *failure
+	if args.Task, failed = given.task.parse(sessionsUsage); failed != nil {
+		return args, failed
 	}
 
 	if err := args.Validate(); err != nil {

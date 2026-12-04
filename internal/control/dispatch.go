@@ -416,7 +416,7 @@ func (d *dispatcher) place(args DispatchArgs) (dispatchRequest, *agentfeed.OpErr
 		args: args,
 		plan: plan,
 		key:  DuplicateKey(args.Key, args.Task, plan),
-		mode: launchModeOf(cfg.LaunchMode),
+		mode: launch.ModeFor(cfg.LaunchMode),
 	}
 	return request, nil
 }
@@ -449,15 +449,6 @@ func refuseMissingRepo(cfg settings.Config, plan Plan) *agentfeed.OpError {
 		return refused
 	}
 	return nil
-}
-
-// launchModeOf is the launch mode of a create from the TUI with the same
-// config.
-func launchModeOf(mode settings.LaunchMode) mux.LaunchMode {
-	if mode == settings.LaunchWindow {
-		return mux.ModeWindow
-	}
-	return mux.ModeSession
 }
 
 // run is the job of request.
@@ -838,24 +829,29 @@ func fileExists(path string) bool {
 	return !errors.Is(err, os.ErrNotExist)
 }
 
+const dispatchFailedHint = "nothing is rolled back; error.state tells whether the directory exists"
+
 func createFailed(dir string, err error) *agentfeed.OpError {
-	return failedWithState(CodeCreateFailed, "cannot create the directory of the session: "+err.Error(), FailedState{Dir: dir})
+	return failedWithState(CodeCreateFailed, "cannot create the directory of the session: "+err.Error(), dispatchFailedHint, FailedState{Dir: dir})
 }
 
 // launchFailed is the error of a launch in a directory that exists.
 func launchFailed(dir, reason string) *agentfeed.OpError {
-	return failedWithState(CodeLaunchFailed, "cannot launch the session: "+reason, FailedState{Dir: dir, Created: true})
+	return failedWithState(CodeLaunchFailed, "cannot launch the session: "+reason, dispatchFailedHint, FailedState{Dir: dir, Created: true})
 }
 
 func writeFailed(err error, state FailedState) *agentfeed.OpError {
-	return failedWithState(CodeWriteFailed, "cannot write the record of the session: "+err.Error(), state)
+	return failedWithState(CodeWriteFailed, "cannot write the record of the session: "+err.Error(), dispatchFailedHint, state)
 }
 
-func failedWithState(code, message string, state FailedState) *agentfeed.OpError {
+// failedWithState is the error of an operation that failed part way. state
+// tells what exists after it, and hint tells how to read state.
+func failedWithState(code, message, hint string, state any) *agentfeed.OpError {
 	failed := agentfeed.NewOpError(code, agentfeed.ClassFailed, message)
-	failed.Hint = "nothing is rolled back; error.state tells whether the directory exists"
+	failed.Hint = hint
 
-	// A FailedState holds a string and a bool, so the encoding cannot fail.
+	// Each state of this package holds strings and bools, so the encoding
+	// cannot fail.
 	if encoded, err := json.Marshal(state); err == nil {
 		failed.State = encoded
 	}

@@ -293,13 +293,10 @@ type viewMarker interface {
 }
 
 // launchModeFor maps the workspace config's LaunchMode to the mux mode used
-// by the action Cmds. LaunchWindow maps to ModeWindow; everything else
-// (including the empty default) maps to ModeSession.
+// by the action Cmds. launch.ModeFor holds the rule, so the feed service
+// launches in the same mode.
 func launchModeFor(m settings.LaunchMode) mux.LaunchMode {
-	if m == settings.LaunchWindow {
-		return mux.ModeWindow
-	}
-	return mux.ModeSession
+	return launch.ModeFor(m)
 }
 
 // gitOps is the injectable seam for git worktree operations.

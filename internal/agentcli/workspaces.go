@@ -2,7 +2,6 @@ package agentcli
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 
 	"github.com/guilhermehto/cogitator/internal/agentfeed"
@@ -35,30 +34,32 @@ func bindWorkspaceCreate(flags *flag.FlagSet) *workspaceCreateFlags {
 
 // Workspaces runs `cogitator workspaces <verb>` and returns the exit code.
 func (c CLI) Workspaces(ctx context.Context, args []string) int {
+	reply, failed := c.workspaces(ctx, args)
+	return respond(c.Stdout, c.Stderr, reply, failed)
+}
+
+func (c CLI) workspaces(ctx context.Context, args []string) (any, *failure) {
 	flags := newFlagSet()
 	given := bindWorkspaceCreate(flags)
 
 	words, err := parseArgs(flags, args)
 	if err != nil {
-		return respond(c.Stdout, c.Stderr, nil, badArgs(err.Error(), workspacesUsage))
+		return nil, badArgs(err.Error(), workspacesUsage)
 	}
 	if len(words) != 1 || words[0] != workspacesCreateVerb {
-		return respond(c.Stdout, c.Stderr, nil, badArgs("workspaces takes the verb create and its options", workspacesUsage))
+		return nil, badArgs("workspaces takes the verb create and its options", workspacesUsage)
 	}
 
 	request, failed := given.args()
 	if failed != nil {
-		return respond(c.Stdout, c.Stderr, nil, failed)
+		return nil, failed
 	}
 
-	created, failed, state := c.sendWorkspaceCreate(ctx, request)
-	switch {
-	case failed == nil:
-		return respond(c.Stdout, c.Stderr, workspaceReply{okHeader: ok(agentfeed.Running), Workspace: created}, nil)
-	case len(state) == 0:
-		return respond(c.Stdout, c.Stderr, nil, failed)
+	var created control.WorkspaceCreateResult
+	if failed := c.write(ctx, control.OpWorkspaceCreate, request, agentfeed.DefaultWait, &created); failed != nil {
+		return nil, failed
 	}
-	return respondWithState(c.Stdout, c.Stderr, failed, state)
+	return workspaceReply{okHeader: ok(agentfeed.Running), Workspace: created.Workspace}, nil
 }
 
 // args returns the request that the flags name. It checks what the command
@@ -76,29 +77,4 @@ func (given *workspaceCreateFlags) args() (control.WorkspaceCreateArgs, *failure
 		return args, failureOf(refused).withHint(workspacesUsage)
 	}
 	return args, nil
-}
-
-// sendWorkspaceCreate runs the create in the running TUI. state tells what a
-// create that failed part way left behind.
-func (c CLI) sendWorkspaceCreate(ctx context.Context, args control.WorkspaceCreateArgs) (created control.WorkspaceCandidate, failed *failure, state map[string]any) {
-	feed, sendsWrites := c.Feed.(feedWriter)
-	if !sendsWrites {
-		return created, fail(codeInternal, "the feed of this command sends no write operation"), nil
-	}
-
-	encoded, err := json.Marshal(args)
-	if err != nil {
-		return created, fail(codeInternal, "cannot encode the request for the TUI"), nil
-	}
-
-	reply, err := feed.Do(ctx, control.OpWorkspaceCreate, encoded, agentfeed.DefaultWait)
-	if err != nil {
-		return created, writeFailure(err, feed.SocketPath()), stateOf(err)
-	}
-
-	var result control.WorkspaceCreateResult
-	if err := json.Unmarshal(reply, &result); err != nil {
-		return created, fail(codeInternal, "cannot read the result that the TUI gave"), nil
-	}
-	return result.Workspace, nil, nil
 }

@@ -62,6 +62,10 @@ func (f fakeFeed) Do(context.Context, string, json.RawMessage, time.Duration) (j
 	return nil, errors.New("fakeFeed runs no operation")
 }
 
+func (f fakeFeed) DoFor(ctx context.Context, _, op string, args json.RawMessage, wait time.Duration) (json.RawMessage, error) {
+	return f.Do(ctx, op, args, wait)
+}
+
 // outcome is what one command line gave back.
 type outcome struct {
 	exitCode int

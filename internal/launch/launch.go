@@ -10,6 +10,7 @@ import (
 
 	"github.com/guilhermehto/cogitator/internal/harness"
 	"github.com/guilhermehto/cogitator/internal/mux"
+	"github.com/guilhermehto/cogitator/internal/settings"
 )
 
 // Harnesses resolves a harness kind to its implementation.
@@ -53,6 +54,16 @@ type Options struct {
 	// harness still runs is selected as it is, and Result.Launched stays
 	// false. The zero value launches as a jump always did.
 	Spec harness.LaunchSpec
+}
+
+// ModeFor maps the configured launch mode to the multiplexer mode of a
+// launch. Only LaunchWindow gives a window: each other value, the empty
+// default too, gives a session.
+func ModeFor(configured settings.LaunchMode) mux.LaunchMode {
+	if configured == settings.LaunchWindow {
+		return mux.ModeWindow
+	}
+	return mux.ModeSession
 }
 
 // ErrSpecNeedsNewSession reports a launch spec for a target that resumes a

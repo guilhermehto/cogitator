@@ -33,7 +33,7 @@ func (c CLI) jump(ctx context.Context, args []string) (any, *failure) {
 	}
 
 	var jumped control.JumpResult
-	if failed := c.writeFor(ctx, *terminalClient, control.OpJump, control.JumpArgs{Handle: words[0]}, &jumped); failed != nil {
+	if failed := c.writeFor(ctx, *terminalClient, control.OpJump, control.JumpArgs{Handle: words[0]}, agentfeed.DefaultWait, &jumped); failed != nil {
 		return nil, failed
 	}
 	return jumpReply{okHeader: ok(agentfeed.Running), Jump: jumped}, nil

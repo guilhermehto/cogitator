@@ -2,9 +2,11 @@ package agentcli_test
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -203,6 +205,20 @@ func TestSessionsLink_ReportsATUIWithoutWriteOperationsAsOutdated(t *testing.T) 
 	doc := assertFailure(t, got, "tui_outdated", "unavailable", 3)
 	if !strings.Contains(doc.Error.Hint, "restart") {
 		t.Errorf("hint = %q, want the instruction to restart cogitator", doc.Error.Hint)
+	}
+}
+
+func TestSessionsLink_GivesTheStateOfAnErrorOfTheTUI(t *testing.T) {
+	writeFailed := opError(control.CodeWriteFailed, agentfeed.ClassFailed)
+	writeFailed.State = json.RawMessage(`{"dir":"/worktrees/web-PAY-12"}`)
+	feed := serveFeed(t, failingOps{failed: writeFailed})
+
+	got := runWithFeed(t, feed, "link", "claude-code:abc", "--purpose", "Move the tokens")
+
+	doc := assertFailure(t, got, "write_failed", "failed", 1)
+	wantState := map[string]any{"dir": "/worktrees/web-PAY-12"}
+	if !reflect.DeepEqual(doc.Error.State, wantState) {
+		t.Errorf("state = %v, want %v", doc.Error.State, wantState)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/guilhermehto/cogitator/internal/harness"
 	"github.com/guilhermehto/cogitator/internal/mux"
 	"github.com/guilhermehto/cogitator/internal/pathnorm"
+	"github.com/guilhermehto/cogitator/internal/settings"
 	"github.com/guilhermehto/cogitator/internal/workspace"
 )
 
@@ -131,6 +132,24 @@ type fakeWorkspaces struct {
 
 func (w fakeWorkspaces) LoadWorkspaces() ([]workspace.Workspace, error) {
 	return w.workspaces, w.loadErr
+}
+
+func TestModeFor_GivesAWindowOnlyForTheWindowMode(t *testing.T) {
+	cases := []struct {
+		configured settings.LaunchMode
+		want       mux.LaunchMode
+	}{
+		{"", mux.ModeSession},
+		{settings.LaunchSession, mux.ModeSession},
+		{settings.LaunchWindow, mux.ModeWindow},
+		{"bogus", mux.ModeSession},
+	}
+
+	for _, tc := range cases {
+		if got := ModeFor(tc.configured); got != tc.want {
+			t.Errorf("ModeFor(%q) = %v, want %v", tc.configured, got, tc.want)
+		}
+	}
 }
 
 func TestArgv(t *testing.T) {

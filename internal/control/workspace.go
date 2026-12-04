@@ -171,13 +171,6 @@ func (s *Service) refuseExistingWorkspace(name string) *agentfeed.OpError {
 }
 
 func workspaceCreateFailed(state WorkspaceFailedState, err error) *agentfeed.OpError {
-	failed := agentfeed.NewOpError(CodeCreateFailed, agentfeed.ClassFailed, "cannot create the workspace: "+err.Error())
-	failed.Hint = "nothing is rolled back; error.state tells whether the workspace exists and which repositories it has"
-
-	// A WorkspaceFailedState holds strings and a bool, so the encoding cannot
-	// fail.
-	if encoded, err := json.Marshal(state); err == nil {
-		failed.State = encoded
-	}
-	return failed
+	hint := "nothing is rolled back; error.state tells whether the workspace exists and which repositories it has"
+	return failedWithState(CodeCreateFailed, "cannot create the workspace: "+err.Error(), hint, state)
 }

@@ -401,8 +401,10 @@ type focusCall struct {
 	client string
 }
 
-// fakeAgentFeed stands in for the feed of a running TUI.
+// fakeAgentFeed stands in for the feed of a running TUI. Its embedded Feed is
+// nil: the commands of these tests send no write operation.
 type fakeAgentFeed struct {
+	agentcli.Feed
 	agents     []agents.Agent
 	focusErr   error
 	focusCalls []focusCall

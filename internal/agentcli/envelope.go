@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 
 	"github.com/guilhermehto/cogitator/internal/agentfeed"
 )
@@ -60,6 +61,8 @@ type failure struct {
 	message    string
 	hint       string
 	candidates []any
+	// state tells what exists after an operation that failed part way.
+	state map[string]any
 }
 
 func fail(code errorCode, message string) *failure {
@@ -115,6 +118,9 @@ func respond(stdout, stderr io.Writer, reply any, failed *failure) int {
 
 	fmt.Fprintf(stderr, "cogitator: %s (%s)\n", failed.message, failed.code.name)
 
+	state := map[string]any{}
+	maps.Copy(state, failed.state)
+
 	document := errorEnvelope{
 		Schema: envelopeSchema,
 		Error: errorBody{
@@ -124,7 +130,7 @@ func respond(stdout, stderr io.Writer, reply any, failed *failure) int {
 			Hint:       failed.hint,
 			Retry:      failed.retry(),
 			Candidates: append([]any{}, failed.candidates...),
-			State:      map[string]any{},
+			State:      state,
 		},
 	}
 	return write(stdout, stderr, document, exitCodes[failed.code.class])

@@ -14,54 +14,28 @@ var (
 	codeUnreachable = errorCode{"unreachable", classUnavailable}
 )
 
-// feedWriter is the part of the feed client that the write commands use. The
-// TUI process is the only writer of cogitator state, so a write command asks
-// the TUI and changes nothing itself.
-type feedWriter interface {
-	Do(ctx context.Context, op string, args json.RawMessage, wait time.Duration) (json.RawMessage, error)
-	SocketPath() string
-}
-
-// clientMover is a feed client that tells the TUI which multiplexer client
-// an operation moves.
-type clientMover interface {
-	DoFor(ctx context.Context, terminalClient, op string, args json.RawMessage, wait time.Duration) (json.RawMessage, error)
-}
-
-// write runs the write operation op in the running TUI and reads its result
-// into result.
-func (c CLI) write(ctx context.Context, op string, args, result any) *failure {
-	return c.writeFor(ctx, "", op, args, result)
+// write runs the write operation op in the running TUI, waits for its result
+// for wait at most, and reads the result into result.
+func (c CLI) write(ctx context.Context, op string, args any, wait time.Duration, result any) *failure {
+	return c.writeFor(ctx, "", op, args, wait, result)
 }
 
 // writeFor is write for an operation that moves the multiplexer client
 // terminalClient. An empty terminalClient lets the TUI move its own client.
-func (c CLI) writeFor(ctx context.Context, terminalClient, op string, args, result any) *failure {
-	feed, sendsWrites := c.Feed.(feedWriter)
-	if !sendsWrites {
-		return fail(codeInternal, "the feed of this command sends no write operation")
-	}
-
-	send := feed.Do
-	if terminalClient != "" {
-		mover, movesClients := c.Feed.(clientMover)
-		if !movesClients {
-			return fail(codeInternal, "the feed of this command names no multiplexer client")
-		}
-
-		send = func(ctx context.Context, op string, args json.RawMessage, wait time.Duration) (json.RawMessage, error) {
-			return mover.DoFor(ctx, terminalClient, op, args, wait)
-		}
-	}
-
+func (c CLI) writeFor(ctx context.Context, terminalClient, op string, args any, wait time.Duration, result any) *failure {
 	encoded, err := json.Marshal(args)
 	if err != nil {
 		return fail(codeInternal, "cannot encode the request for the TUI")
 	}
 
-	reply, err := send(ctx, op, encoded, agentfeed.DefaultWait)
+	var reply json.RawMessage
+	if terminalClient == "" {
+		reply, err = c.Feed.Do(ctx, op, encoded, wait)
+	} else {
+		reply, err = c.Feed.DoFor(ctx, terminalClient, op, encoded, wait)
+	}
 	if err != nil {
-		return writeFailure(err, feed.SocketPath())
+		return writeFailure(err, c.Feed.SocketPath())
 	}
 
 	if err := json.Unmarshal(reply, result); err != nil {
@@ -101,5 +75,16 @@ func failureOf(opErr *agentfeed.OpError) *failure {
 	for _, candidate := range opErr.Candidates {
 		failed.candidates = append(failed.candidates, candidate)
 	}
+	failed.state = stateOf(opErr)
 	return failed
+}
+
+// stateOf returns the state of the error of an operation; nil when the error
+// has none.
+func stateOf(opErr *agentfeed.OpError) map[string]any {
+	var state map[string]any
+	if len(opErr.State) == 0 || json.Unmarshal(opErr.State, &state) != nil {
+		return nil
+	}
+	return state
 }

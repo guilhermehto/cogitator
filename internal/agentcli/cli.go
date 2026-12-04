@@ -6,6 +6,7 @@ package agentcli
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"io"
 	"slices"
@@ -17,10 +18,17 @@ import (
 	"github.com/guilhermehto/cogitator/internal/settings"
 )
 
-// Feed is the part of the feed client that the read commands use.
+// Feed is the part of the feed client that the commands use. The TUI process
+// is the only writer of cogitator state, so a write command asks the TUI
+// through Do or DoFor and changes nothing itself.
 type Feed interface {
 	List(ctx context.Context) ([]agents.Agent, error)
 	Probe(ctx context.Context) agentfeed.DialState
+	Do(ctx context.Context, op string, args json.RawMessage, wait time.Duration) (json.RawMessage, error)
+	// DoFor is Do for an operation that moves the multiplexer client
+	// terminalClient.
+	DoFor(ctx context.Context, terminalClient, op string, args json.RawMessage, wait time.Duration) (json.RawMessage, error)
+	SocketPath() string
 }
 
 // CLI runs the agent-facing commands on its seams.
