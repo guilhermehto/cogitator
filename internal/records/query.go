@@ -324,7 +324,7 @@ func dirExists(dir string) bool {
 }
 
 func rowText(text string) string {
-	cut, _ := cutRunes(text, maxRowTextRunes)
+	cut, _ := CutRunes(text, maxRowTextRunes)
 	return cut
 }
 

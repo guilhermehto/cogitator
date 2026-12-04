@@ -83,18 +83,23 @@ func (s Sessions) resolveDir(dir string) (Record, error) {
 func (s Sessions) candidates(recs []Record) []Candidate {
 	candidates := make([]Candidate, 0, len(recs))
 	for _, rec := range recs {
-		row := s.Row(rec)
-		candidate := Candidate{
-			Handle:    row.Handle,
-			Dir:       row.Dir,
-			Name:      row.Name,
-			Purpose:   row.Purpose,
-			UpdatedAt: row.UpdatedAt,
-		}
-		if row.Live != nil {
-			candidate.Live = &CandidateLive{Group: row.Live.Group}
-		}
-		candidates = append(candidates, candidate)
+		candidates = append(candidates, CandidateOf(s.Row(rec)))
 	}
 	return candidates
+}
+
+// CandidateOf returns the short row of a session, for the candidates of an
+// error.
+func CandidateOf(row Row) Candidate {
+	candidate := Candidate{
+		Handle:    row.Handle,
+		Dir:       row.Dir,
+		Name:      row.Name,
+		Purpose:   row.Purpose,
+		UpdatedAt: row.UpdatedAt,
+	}
+	if row.Live != nil {
+		candidate.Live = &CandidateLive{Group: row.Live.Group}
+	}
+	return candidate
 }

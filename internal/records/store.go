@@ -379,7 +379,7 @@ func (s *Store) applyLink(key Key, update LinkUpdate) (Record, error) {
 		rec.Task = *update.Task
 	}
 	if update.Purpose != nil {
-		rec.Purpose, _ = cutRunes(*update.Purpose, maxPurposeRunes)
+		rec.Purpose, _ = CutRunes(*update.Purpose, maxPurposeRunes)
 	}
 
 	if err := s.save(rec); err != nil {
@@ -425,7 +425,7 @@ func (s *Store) applyPending(launch Pending) error {
 
 	launch.Schema = schemaVersion
 	launch.Dir = dir
-	launch.Purpose, _ = cutRunes(launch.Purpose, maxPurposeRunes)
+	launch.Purpose, _ = CutRunes(launch.Purpose, maxPurposeRunes)
 	launch.Launch = launchInUTC(launch.Launch)
 	if launch.Launch.At.IsZero() {
 		launch.Launch.At = s.now().UTC()
@@ -628,7 +628,7 @@ func withTurn(rec Record, event provider.TurnEvent, at time.Time) Record {
 // of the file.
 func withHistory(rec Record, history provider.History) Record {
 	if history.Title != "" {
-		rec.Title, _ = cutRunes(history.Title, maxTitleRunes)
+		rec.Title, _ = CutRunes(history.Title, maxTitleRunes)
 	}
 	if history.TranscriptPath != "" {
 		rec.TranscriptPath = history.TranscriptPath

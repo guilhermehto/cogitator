@@ -231,8 +231,8 @@ func validHarnessName(kind harness.Kind) bool {
 	return fileNamePattern.MatchString(string(kind)) && kind != pendingDirName
 }
 
-// cutRunes returns text cut to limit runes at most, and whether it cut.
-func cutRunes(text string, limit int) (string, bool) {
+// CutRunes returns text cut to limit runes at most, and whether it cut.
+func CutRunes(text string, limit int) (string, bool) {
 	runes := 0
 	for offset := range text {
 		if runes == limit {
@@ -244,7 +244,7 @@ func cutRunes(text string, limit int) (string, bool) {
 }
 
 func boundedTurn(turn provider.Turn) provider.Turn {
-	text, cut := cutRunes(turn.Text, maxTurnRunes)
+	text, cut := CutRunes(turn.Text, maxTurnRunes)
 	return provider.Turn{
 		At:        turn.At.UTC(),
 		Text:      text,

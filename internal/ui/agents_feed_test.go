@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -421,10 +422,54 @@ func TestFeedBindFailureIsNonFatal(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	missingDir := filepath.Join(t.TempDir(), "missing", "feed.sock")
 
-	holder, actions, stop := startAgentFeed(context.Background(), missingDir, logger)
+	holder, actions, stop := startAgentFeed(context.Background(), missingDir, nil, logger)
 	defer stop()
 
 	if holder != nil || actions != nil {
 		t.Fatalf("holder = %v, actions = %v, want nil on bind failure", holder, actions)
+	}
+}
+
+// queueingOps answers each write operation with its name, and sends it as an
+// action to the queue of its feed.
+type queueingOps struct {
+	actions chan<- agentfeed.Action
+}
+
+func (ops queueingOps) Call(_ context.Context, op string, _ json.RawMessage, _ string) (any, *agentfeed.OpError) {
+	ops.actions <- agentfeed.Action{Kind: agentfeed.ActionSeen, AgentID: op}
+
+	return op, nil
+}
+
+func TestFeedAnswersAWriteOperationWithItsOps(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	// A short directory keeps the socket path under the sun_path limit.
+	sockDir, err := os.MkdirTemp("", "feed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "feed.sock")
+
+	buildOps := func(_ *agentfeed.Holder, actions chan<- agentfeed.Action) agentfeed.Ops {
+		return queueingOps{actions: actions}
+	}
+	holder, actions, stop := startAgentFeed(context.Background(), sockPath, buildOps, logger)
+	defer stop()
+	if holder == nil {
+		t.Fatal("the feed did not start")
+	}
+
+	reply, err := agentfeed.NewClientAt(sockPath).Do(context.Background(), "relay", nil, time.Second)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+
+	if string(reply) != `"relay"` {
+		t.Errorf("reply = %s, want the name of the operation", reply)
+	}
+	if action := <-actions; action.AgentID != "relay" {
+		t.Errorf("action = %+v, want the one that the operation sent", action)
 	}
 }

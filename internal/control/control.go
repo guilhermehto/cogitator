@@ -34,8 +34,9 @@ type RecordWriter interface {
 
 // Options holds the seams of a Service.
 type Options struct {
-	// Writer and Records are the record store of the TUI. With no store, each
-	// operation on a record fails.
+	// Writer and Records are the record store of the TUI. With no Records,
+	// each operation on a record fails. With no Writer, each operation that
+	// changes a record fails.
 	Writer  RecordWriter
 	Records records.Reader
 	// Live gives the sessions that run now. Nil means that none runs.
@@ -102,7 +103,7 @@ func (s *Service) Call(ctx context.Context, op string, args json.RawMessage, cli
 
 // sessions returns the records joined with the sessions that run now.
 func (s *Service) sessions() (records.Sessions, *agentfeed.OpError) {
-	if s.writer == nil || s.records == nil {
+	if s.records == nil {
 		return records.Sessions{}, noRecords()
 	}
 
@@ -136,33 +137,6 @@ func handleError(err error) *agentfeed.OpError {
 
 	failed := agentfeed.NewOpError(CodeAmbiguousHandle, agentfeed.ClassAmbiguous, "the directory has more than one live session")
 	failed.Hint = "use the handle of one candidate"
-	for _, candidate := range ambiguous.Candidates {
-		failed.Candidates = appendCandidate(failed.Candidates, candidate)
-	}
+	failed.Candidates = encodeCandidates(ambiguous.Candidates)
 	return failed
-}
-
-// candidateOf returns the short row of a session, for the candidates of an
-// error.
-func candidateOf(row records.Row) records.Candidate {
-	candidate := records.Candidate{
-		Handle:    row.Handle,
-		Dir:       row.Dir,
-		Name:      row.Name,
-		Purpose:   row.Purpose,
-		UpdatedAt: row.UpdatedAt,
-	}
-	if row.Live != nil {
-		candidate.Live = &records.CandidateLive{Group: row.Live.Group}
-	}
-	return candidate
-}
-
-func appendCandidate(candidates []json.RawMessage, candidate records.Candidate) []json.RawMessage {
-	encoded, err := json.Marshal(candidate)
-	if err != nil {
-		// A Candidate holds only strings, so this cannot happen.
-		return candidates
-	}
-	return append(candidates, encoded)
 }

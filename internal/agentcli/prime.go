@@ -187,7 +187,7 @@ func (list primeList) render(budget int) string {
 func liveLines(rows []records.Row) []string {
 	lines := make([]string, 0, len(rows))
 	for _, row := range rows {
-		lines = append(lines, dataLine(oneLine(row.Handle), placeText(row), cutText(row.Purpose), stateText(row.Live), cutText(row.LastPrompt)))
+		lines = append(lines, dataLine(oneLine(row.Handle), placeText(row), cutField(row.Purpose), stateText(row.Live), cutField(row.LastPrompt)))
 	}
 	return lines
 }
@@ -195,7 +195,7 @@ func liveLines(rows []records.Row) []string {
 func launchLines(rows []records.Row) []string {
 	lines := make([]string, 0, len(rows))
 	for _, row := range rows {
-		lines = append(lines, dataLine(oneLine(row.Dir), placeText(row), cutText(row.Purpose)))
+		lines = append(lines, dataLine(oneLine(row.Dir), placeText(row), cutField(row.Purpose)))
 	}
 	return lines
 }
@@ -215,7 +215,7 @@ func placeText(row records.Row) string {
 	}
 	words = append(words, row.Branch)
 
-	return cutText(strings.Join(words, " "))
+	return cutField(strings.Join(words, " "))
 }
 
 func baseNames(paths []string) []string {
@@ -233,17 +233,12 @@ func stateText(live *records.Live) string {
 	return oneLine(live.Group)
 }
 
-// cutText returns text as one field of a data line, cut to primeTextRunes
+// cutField returns text as one field of a data line, cut to primeTextRunes
 // runes.
-func cutText(text string) string {
-	field := oneLine(text)
-
-	runes := 0
-	for offset := range field {
-		if runes == primeTextRunes {
-			return field[:offset] + "…"
-		}
-		runes++
+func cutField(text string) string {
+	field, cut := records.CutRunes(oneLine(text), primeTextRunes)
+	if cut {
+		return field + "…"
 	}
 	return field
 }

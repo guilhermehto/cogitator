@@ -141,7 +141,7 @@ func RunTUI(cfg *config.Config, logger *slog.Logger, version string, bellEnabled
 		Limits:     cfg,
 		Logger:     logger,
 	}
-	feedHolder, feedActions, stopFeed := startControlFeed(ctx, feedSocket, sessionRecords, dispatch, logger)
+	feedHolder, feedActions, stopFeed := startAgentFeed(ctx, feedSocket, controlOps(sessionRecords, dispatch), logger)
 	defer stopFeed()
 	if feedHolder != nil {
 		m.attachFeed(feedHolder, feedActions, m.mux.ListPanes)
@@ -175,38 +175,29 @@ func RunTUI(cfg *config.Config, logger *slog.Logger, version string, bellEnabled
 	return err
 }
 
-// startControlFeed is startAgentFeed for the TUI that runs: its feed also
-// answers the write operations, on the session records in sessionRecords. A
-// nil sessionRecords gives operations that report that the TUI has no
-// records. dispatch holds the seams of the operation dispatch, without the
-// record store. The operations on workspaces use its workspace store and its
-// publisher.
-func startControlFeed(ctx context.Context, sockPath string, sessionRecords *records.Store, dispatch control.DispatchOptions, logger *slog.Logger) (holder *agentfeed.Holder, actions <-chan agentfeed.Action, cleanup func()) {
-	queue := make(chan agentfeed.Action, feedActionQueueSize)
-	feedHolder := &agentfeed.Holder{}
+// controlOps builds the write operations of the TUI that runs, on the session
+// records in sessionRecords. A nil sessionRecords gives operations that
+// report that the TUI has no records. dispatch holds the seams of the
+// operation dispatch, without the record store. The operations on workspaces
+// use its workspace store and its publisher.
+func controlOps(sessionRecords *records.Store, dispatch control.DispatchOptions) feedOpsBuilder {
+	return func(holder *agentfeed.Holder, actions chan<- agentfeed.Action) agentfeed.Ops {
+		// A nil *records.Store in an interface field is not a nil interface,
+		// so the store goes into the options only when there is one.
+		options := control.Options{
+			Live:       holder.LiveSessions,
+			Actions:    actions,
+			Dispatch:   dispatch,
+			Workspaces: control.WorkspaceOptions{Store: dispatch.Workspaces, Republish: dispatch.Republish},
+		}
+		if sessionRecords != nil {
+			options.Writer = sessionRecords
+			options.Records = sessionRecords
+			options.Dispatch.Launches = sessionRecords
+		}
 
-	// A nil *records.Store in an interface field is not a nil interface, so
-	// the store goes into the options only when there is one.
-	ops := control.Options{
-		Live:       feedHolder.LiveSessions,
-		Actions:    queue,
-		Dispatch:   dispatch,
-		Workspaces: control.WorkspaceOptions{Store: dispatch.Workspaces, Republish: dispatch.Republish},
+		return control.New(options)
 	}
-	if sessionRecords != nil {
-		ops.Writer = sessionRecords
-		ops.Records = sessionRecords
-		ops.Dispatch.Launches = sessionRecords
-	}
-
-	stop, err := agentfeed.ServeWith(ctx, sockPath, feedHolder, queue, control.New(ops), logger)
-	if err != nil {
-		logger.Warn("agent feed unavailable; pick/next/status will not work", "err", err)
-
-		return nil, nil, func() {}
-	}
-
-	return feedHolder, queue, stop
 }
 
 // ensureOverseerFolder writes the role, the profile and the session start

@@ -364,6 +364,15 @@ func TestLink_FailsWhenTheTUIHasNoRecords(t *testing.T) {
 	assertError(t, failed, control.CodeInternal, agentfeed.ClassFailed)
 }
 
+func TestLink_FailsWhenTheTUIHasNoRecordWriter(t *testing.T) {
+	app := startTUI(t, nil, claudeRecord("abc", sessionDir(t), time.Hour))
+	service := control.New(control.Options{Records: app.files})
+
+	_, failed := service.Call(context.Background(), control.OpLink, json.RawMessage(`{"handle":"claude-code:abc","purpose":"Move the tokens"}`), "")
+
+	assertError(t, failed, control.CodeInternal, agentfeed.ClassFailed)
+}
+
 func TestCall_ReportsAnOperationThatItDoesNotHaveAsOutdated(t *testing.T) {
 	service := control.New(control.Options{})
 

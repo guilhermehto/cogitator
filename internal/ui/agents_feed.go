@@ -31,13 +31,23 @@ type panesMsg struct {
 	ok    bool
 }
 
-// startAgentFeed binds the feed socket. A bind failure is non-fatal: the TUI
-// runs without the feed and holder is nil.
-func startAgentFeed(ctx context.Context, sockPath string, logger *slog.Logger) (holder *agentfeed.Holder, actions <-chan agentfeed.Action, cleanup func()) {
+// feedOpsBuilder returns the write operations of a feed. They read the
+// sessions that run now from holder and send their actions to actions.
+type feedOpsBuilder func(holder *agentfeed.Holder, actions chan<- agentfeed.Action) agentfeed.Ops
+
+// startAgentFeed binds the feed socket. A nil buildOps gives a feed with the
+// read operations only. A bind failure is non-fatal: the TUI runs without the
+// feed and holder is nil.
+func startAgentFeed(ctx context.Context, sockPath string, buildOps feedOpsBuilder, logger *slog.Logger) (holder *agentfeed.Holder, actions <-chan agentfeed.Action, cleanup func()) {
 	queue := make(chan agentfeed.Action, feedActionQueueSize)
 	feedHolder := &agentfeed.Holder{}
 
-	stop, err := agentfeed.Serve(ctx, sockPath, feedHolder, queue, logger)
+	var ops agentfeed.Ops
+	if buildOps != nil {
+		ops = buildOps(feedHolder, queue)
+	}
+
+	stop, err := agentfeed.ServeWith(ctx, sockPath, feedHolder, queue, ops, logger)
 	if err != nil {
 		logger.Warn("agent feed unavailable; pick/next/status will not work", "err", err)
 

@@ -69,6 +69,9 @@ func (s *Service) link(ctx context.Context, raw json.RawMessage) (any, *agentfee
 	if err := args.Validate(); err != nil {
 		return nil, badArgs(err.Error())
 	}
+	if s.writer == nil {
+		return nil, noRecords()
+	}
 
 	s.writes.Lock()
 	defer s.writes.Unlock()
@@ -121,7 +124,7 @@ func (s *Service) refuseDuplicateTask(sessions records.Sessions, target records.
 
 		refused := agentfeed.NewOpError(CodeDuplicateTask, agentfeed.ClassRefused, "a session in another directory holds this task")
 		refused.Hint = "continue in the candidate, or clear its task first"
-		refused.Candidates = appendCandidate(nil, candidateOf(row))
+		refused.Candidates = encodeCandidates([]records.Candidate{records.CandidateOf(row)})
 		return refused
 	}
 	return nil

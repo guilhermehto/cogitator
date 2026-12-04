@@ -35,8 +35,7 @@ func startJumpTUI(t *testing.T, queueSize int, live []records.LiveSession, recs 
 
 	actions := make(chan agentfeed.Action, queueSize)
 	service := control.New(control.Options{
-		// A jump writes no record.
-		Writer:  stuckWriter{},
+		// A jump writes no record, so the service has no record writer.
 		Records: records.Open(recordsDir),
 		Live:    func() []records.LiveSession { return live },
 		Actions: actions,
