@@ -874,8 +874,17 @@ func launchCmd(ops mux.Backend, target launchTarget, harnOp harnessOps, mode mux
 // client rather than the current tmux client, and the result carries client so
 // a failure can be reported there.
 func launchForClientCmd(ops mux.Backend, target launchTarget, harnOp harnessOps, mode mux.LaunchMode, defaultKind, client string) tea.Cmd {
-	inner := launchInnerForClient(ops, target, harnOp, mode, defaultKind, client)
+	start := launchForClient(ops, target, harnOp, mode, defaultKind, client)
 	return func() tea.Msg {
+		return start()
+	}
+}
+
+// launchForClient is the launch of launchForClientCmd with its typed result,
+// for a caller that reports the launch to someone else too.
+func launchForClient(ops mux.Backend, target launchTarget, harnOp harnessOps, mode mux.LaunchMode, defaultKind, client string) func() launchResultMsg {
+	inner := launchInnerForClient(ops, target, harnOp, mode, defaultKind, client)
+	return func() launchResultMsg {
 		res := inner()
 		res.client = client
 		// Stamp the session identity so the Update handler can mark it viewed

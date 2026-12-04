@@ -53,6 +53,9 @@ type ActionKind string
 const (
 	ActionFocus ActionKind = "focus"
 	ActionSeen  ActionKind = "seen"
+	// ActionJump launches the session of Action.Target in its directory, as a
+	// key press in the TUI does, and reports the launch on Action.Reply.
+	ActionJump ActionKind = "jump"
 )
 
 // Action is a validated request handed to the TUI for asynchronous execution.
@@ -60,6 +63,28 @@ type Action struct {
 	Kind    ActionKind
 	AgentID string
 	Client  string
+	// Target and Reply belong to ActionJump. Reply has a buffer of 1, so the
+	// TUI sends the one result of the launch and never waits for a reader.
+	Target Target
+	Reply  chan<- ActionResult
+}
+
+// Target is the stopped session that an ActionJump resumes.
+type Target struct {
+	// Dir is the canonical directory that the session ran in.
+	Dir string
+	// Name is the window name for a directory that the TUI does not manage.
+	Name      string
+	Harness   string
+	SessionID string
+}
+
+// ActionResult is what the launch of an ActionJump did.
+type ActionResult struct {
+	// Launched is true when the launch started the harness. It is false when
+	// the window of the directory still ran a process and was only selected.
+	Launched bool
+	Err      error
 }
 
 type request struct {
@@ -223,6 +248,9 @@ func encode(resp response) []byte {
 // Client talks to a running cogitator's feed socket.
 type Client struct {
 	sockPath string
+	// terminalClient is the multiplexer client that a write operation moves.
+	// Empty lets the TUI move its own client.
+	terminalClient string
 }
 
 // NewClient returns a client for the running TUI's feed socket.
@@ -278,12 +306,24 @@ func (c Client) call(ctx context.Context, req request) (response, error) {
 	return resp, nil
 }
 
+// DoFor is Do for a caller at the multiplexer client terminalClient: an
+// operation that moves the focus moves that client.
+func (c Client) DoFor(ctx context.Context, terminalClient, op string, args json.RawMessage, wait time.Duration) (json.RawMessage, error) {
+	c.terminalClient = terminalClient
+
+	return c.Do(ctx, op, args, wait)
+}
+
 // sendFunc sends one request frame to the socket and returns the reply frame.
 type sendFunc func(ctx context.Context, sockPath string, payload []byte) ([]byte, error)
 
 // exchange sends req with send and returns the reply as the TUI wrote it.
 func (c Client) exchange(ctx context.Context, req request, send sendFunc) (response, error) {
 	req.Version = protocolVersion
+	if req.Client == "" {
+		req.Client = c.terminalClient
+	}
+
 	payload, err := json.Marshal(req)
 	if err != nil {
 		return response{}, fmt.Errorf("agentfeed: encode request: %w", err)

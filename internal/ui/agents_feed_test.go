@@ -5,7 +5,9 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -211,6 +213,121 @@ func TestFeedJumpFailureIsShownOnRequestingClient(t *testing.T) {
 	}
 	if m.tmuxHint == "" {
 		t.Fatal("tmuxHint not set")
+	}
+}
+
+// jumpAction is a jump action of the client /dev/ttys009 and the channel that
+// gets its result.
+func jumpAction(target agentfeed.Target) (agentfeed.Action, <-chan agentfeed.ActionResult) {
+	reply := make(chan agentfeed.ActionResult, 1)
+	action := agentfeed.Action{Kind: agentfeed.ActionJump, Client: "/dev/ttys009", Target: target, Reply: reply}
+
+	return action, reply
+}
+
+// jumpTestModel launches with the argv of the real harnesses.
+func jumpTestModel(tmux *fakeMux) model {
+	m := feedTestModel(tmux, nil)
+	m.harnOp = realHarnessOps{}
+	m.launchMode = mux.ModeWindow
+
+	return m
+}
+
+func TestFeedJumpResumesTheSessionWithTheResumeArgvOfItsHarness(t *testing.T) {
+	tests := []struct {
+		harness string
+		argv    []string
+	}{
+		{"claude-code", []string{"claude", "--resume", "ses_S"}},
+		{"codex", []string{"codex", "resume", "ses_S"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.harness, func(t *testing.T) {
+			dir := canonicalTempDir(t)
+			tmux := &fakeMux{available: true, findWindowErr: mux.ErrWindowNotFound, ensureWindowResult: "s:9"}
+			marker := &recordingViewMarker{}
+			m := jumpTestModel(tmux)
+			m.viewMarker = marker
+			action, reply := jumpAction(agentfeed.Target{Dir: dir, Name: "LEX-123", Harness: tt.harness, SessionID: "ses_S"})
+
+			cmd := m.handleFeedAction(action)
+			updated, _ := m.Update(cmd())
+			m = updated.(model)
+
+			wantLaunch := ensureWindowCall{dir: dir, name: "LEX-123", argv: tt.argv, mode: mux.ModeWindow}
+			if len(tmux.ensureWindowCalls) != 1 || !reflect.DeepEqual(tmux.ensureWindowCalls[0], wantLaunch) {
+				t.Fatalf("window launches = %+v, want [%+v]", tmux.ensureWindowCalls, wantLaunch)
+			}
+			wantSelect := clientSelectCall{target: "s:9", client: "/dev/ttys009"}
+			if len(tmux.clientSelectCalls) != 1 || tmux.clientSelectCalls[0] != wantSelect {
+				t.Fatalf("client selects = %+v, want [%+v]", tmux.clientSelectCalls, wantSelect)
+			}
+			if result := <-reply; !result.Launched || result.Err != nil {
+				t.Fatalf("reply = %+v, want a launch with no error", result)
+			}
+			if len(marker.viewed) != 1 || marker.viewed[0] != "ses_S" {
+				t.Fatalf("viewed = %v, want [ses_S]", marker.viewed)
+			}
+			if !m.hasSwitchRecord(dir) {
+				t.Fatal("jump not recorded for MRU ordering")
+			}
+		})
+	}
+}
+
+func TestFeedJumpResumesASessionBelowAManagedPlaceInTheWindowOfThePlace(t *testing.T) {
+	place := canonicalTempDir(t)
+	subdir := filepath.Join(place, "services", "api")
+	if err := os.MkdirAll(subdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tmux := &fakeMux{available: true, findWindowResult: "s:1", processAlive: false}
+	m := rebuildAgents(t, jumpTestModel(tmux), []settings.Row{worktreeRow(place, settings.StateStopped, state.AttnInactive)})
+	action, reply := jumpAction(agentfeed.Target{Dir: subdir, Name: "api", Harness: "claude-code", SessionID: "ses_S"})
+
+	m.handleFeedAction(action)()
+
+	if !slices.Equal(tmux.findWindowCalls, []string{place}) {
+		t.Fatalf("window lookups = %v, want [%s]", tmux.findWindowCalls, place)
+	}
+	wantRelaunch := relaunchCall{target: "s:1", argv: []string{"claude", "--resume", "ses_S"}}
+	if len(tmux.relaunchCalls) != 1 || !reflect.DeepEqual(tmux.relaunchCalls[0], wantRelaunch) {
+		t.Fatalf("relaunches = %+v, want [%+v]", tmux.relaunchCalls, wantRelaunch)
+	}
+	if result := <-reply; !result.Launched || result.Err != nil {
+		t.Fatalf("reply = %+v, want a launch with no error", result)
+	}
+}
+
+func TestFeedJumpSelectsAWindowThatStillRunsAProcess(t *testing.T) {
+	tmux := &fakeMux{available: true, findWindowResult: "s:1", processAlive: true}
+	m := jumpTestModel(tmux)
+	action, reply := jumpAction(agentfeed.Target{Dir: canonicalTempDir(t), Name: "LEX-123", Harness: "claude-code", SessionID: "ses_S"})
+
+	m.handleFeedAction(action)()
+
+	if len(tmux.relaunchCalls) != 0 || len(tmux.ensureWindowCalls) != 0 {
+		t.Fatalf("relaunches = %+v, window launches = %+v, want none", tmux.relaunchCalls, tmux.ensureWindowCalls)
+	}
+	if result := <-reply; result.Launched || result.Err != nil {
+		t.Fatalf("reply = %+v, want a select with no launch and no error", result)
+	}
+}
+
+func TestFeedJumpSendsALaunchFailureToTheReply(t *testing.T) {
+	tmux := &fakeMux{available: false}
+	m := jumpTestModel(tmux)
+	action, reply := jumpAction(agentfeed.Target{Dir: canonicalTempDir(t), Name: "LEX-123", Harness: "claude-code", SessionID: "ses_S"})
+
+	msg := m.handleFeedAction(action)()
+
+	if result := <-reply; !errors.Is(result.Err, mux.ErrNotAvailable) {
+		t.Fatalf("reply = %+v, want the error %v", result, mux.ErrNotAvailable)
+	}
+	if launched, ok := msg.(launchResultMsg); !ok || launched.client != "/dev/ttys009" || launched.err == nil {
+		t.Fatalf("message = %+v, want the failed launch for /dev/ttys009", msg)
 	}
 }
 

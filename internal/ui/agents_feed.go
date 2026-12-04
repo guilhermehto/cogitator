@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -19,7 +21,8 @@ import (
 
 const feedActionQueueSize = 16
 
-// feedActionMsg carries a focus/seen request received over the feed socket.
+// feedActionMsg carries a focus/seen/jump request received over the feed
+// socket.
 type feedActionMsg agentfeed.Action
 
 // panesMsg carries the latest tmux pane listing; ok is false when it failed.
@@ -157,6 +160,10 @@ func (m model) agentByID(id string) (agents.Agent, bool) {
 }
 
 func (m *model) handleFeedAction(action agentfeed.Action) tea.Cmd {
+	if action.Kind == agentfeed.ActionJump {
+		return m.resumeSession(action)
+	}
+
 	agent, ok := m.agentByID(action.AgentID)
 	if !ok {
 		return nil
@@ -231,21 +238,89 @@ func (m model) managedLaunchTarget(agent agents.Agent) (launchTarget, bool) {
 		return overseerLaunchTarget(m.overseer, agent), true
 	}
 
-	for _, row := range m.workspaceRows {
-		if sameDir(row.Worktree, agent.Dir) {
-			return rowLaunchTarget(row), true
-		}
-	}
-
-	for _, ws := range m.wsStatuses {
-		for _, sess := range ws.Sessions {
-			if sameDir(sess.Session.Dir, agent.Dir) {
-				return wsSessionLaunchTarget(ws.Workspace.Name, sess), true
-			}
+	for _, place := range m.placeLaunchTargets() {
+		if sameDir(place.dir, agent.Dir) {
+			return place, true
 		}
 	}
 
 	return launchTarget{}, false
+}
+
+// placeLaunchTargets lists the launch target of each managed place: the
+// worktree rows, then the workspace sessions.
+func (m model) placeLaunchTargets() []launchTarget {
+	places := make([]launchTarget, 0, len(m.workspaceRows))
+	for _, row := range m.workspaceRows {
+		places = append(places, rowLaunchTarget(row))
+	}
+
+	for _, ws := range m.wsStatuses {
+		for _, sess := range ws.Sessions {
+			places = append(places, wsSessionLaunchTarget(ws.Workspace.Name, sess))
+		}
+	}
+
+	return places
+}
+
+// enclosingPlaceTarget returns the launch target of the deepest managed place
+// that is canonicalDir or one of its parents.
+func (m model) enclosingPlaceTarget(canonicalDir string) (launchTarget, bool) {
+	var deepest launchTarget
+	deepestDir := ""
+
+	for _, place := range m.placeLaunchTargets() {
+		if place.dir == "" {
+			continue
+		}
+
+		placeDir := canonicalOrGiven(place.dir)
+		if dirHolds(placeDir, canonicalDir) && len(placeDir) > len(deepestDir) {
+			deepest, deepestDir = place, placeDir
+		}
+	}
+
+	return deepest, deepestDir != ""
+}
+
+// resumeSession launches the stopped session of a jump action through the
+// launch path of a key press, and sends what the launch did to the reply of
+// the action. The send is in the command, so Update never waits for it.
+func (m *model) resumeSession(action agentfeed.Action) tea.Cmd {
+	target := m.sessionLaunchTarget(action.Target)
+	m.recordSessionSwitch(target.dir)
+
+	// The harness of the session is authoritative, so no default harness
+	// applies.
+	launchSession := launchForClient(m.mux, target, m.harnOp, m.launchMode, "", action.Client)
+
+	return func() tea.Msg {
+		launched := launchSession()
+		if action.Reply != nil {
+			action.Reply <- agentfeed.ActionResult{Launched: launched.launched, Err: launched.err}
+		}
+
+		return launched
+	}
+}
+
+// sessionLaunchTarget resumes session with its own harness and session ID. A
+// session below a managed place resumes from that place, in the window that
+// the place has, instead of a second window for the subdirectory.
+func (m model) sessionLaunchTarget(session agentfeed.Target) launchTarget {
+	target, managed := m.enclosingPlaceTarget(session.Dir)
+	if !managed {
+		target = launchTarget{dir: session.Dir, name: session.Name}
+	}
+
+	target.harness = session.Harness
+	target.harnessAuthoritative = true
+	target.resumeToken = session.SessionID
+	target.provider = session.Harness
+	target.sessionID = session.SessionID
+
+	return target
 }
 
 // overseerLaunchTarget starts the overseer in its folder, or resumes the
@@ -292,16 +367,23 @@ func loadOverseer() agents.Overseer {
 }
 
 func sameDir(dir, canonicalDir string) bool {
-	if dir == "" {
-		return false
-	}
+	return dir != "" && canonicalOrGiven(dir) == canonicalDir
+}
 
+// canonicalOrGiven returns the canonical form of dir, or dir as it is when it
+// has none.
+func canonicalOrGiven(dir string) string {
 	canonical, err := pathnorm.Canonical(dir)
 	if err != nil {
-		canonical = dir
+		return dir
 	}
 
-	return canonical == canonicalDir
+	return canonical
+}
+
+// dirHolds reports whether canonicalDir is dir or a directory below it.
+func dirHolds(dir, canonicalDir string) bool {
+	return canonicalDir == dir || strings.HasPrefix(canonicalDir, dir+string(filepath.Separator))
 }
 
 // focusPaneCmd selects the agent's own pane.

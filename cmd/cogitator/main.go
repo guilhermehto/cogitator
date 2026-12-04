@@ -85,6 +85,7 @@ func subcommands() []subcommand {
 		{"omp-hook", func(args []string) { installOrForwardHook(args, runOmpHookInstall, omp.SendHook) }},
 		{"sessions", runSessionsCommand},
 		{"standup", runStandupCommand},
+		{"jump", runJumpCommand},
 		{"overseer", runOverseerCommand},
 	}
 }
@@ -749,6 +750,12 @@ func runSessionsCommand(args []string) {
 // Its exit code is the class of the outcome.
 func runStandupCommand(args []string) {
 	os.Exit(agentcli.New(os.Stdout, os.Stderr).Standup(context.Background(), args))
+}
+
+// runJumpCommand moves a multiplexer client to one session and answers with
+// one JSON document. Its exit code is the class of the outcome.
+func runJumpCommand(args []string) {
+	os.Exit(agentcli.New(os.Stdout, os.Stderr).Jump(context.Background(), args))
 }
 
 // setupSubcommandLogger logs to the cogitator log file; a failure to open it

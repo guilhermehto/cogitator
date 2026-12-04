@@ -161,7 +161,7 @@ func startControlFeed(ctx context.Context, sockPath string, sessionRecords *reco
 
 	// A nil *records.Store in an interface field is not a nil interface, so
 	// the store goes into the options only when there is one.
-	ops := control.Options{Live: feedHolder.LiveSessions}
+	ops := control.Options{Live: feedHolder.LiveSessions, Actions: queue}
 	if sessionRecords != nil {
 		ops.Writer = sessionRecords
 		ops.Records = sessionRecords

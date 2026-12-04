@@ -105,8 +105,8 @@ See [tmux integration](/guide/tmux#setup) for details. All `pick` and `next` fla
 These commands are for an agent (or a script) that asks what each session is for. They read
 the session records in `$XDG_STATE_HOME/cogitator/records` (`~/.local/state/cogitator/records`
 when unset) in their own process, so they also answer when the TUI is closed. A command that
-changes state (`sessions link`) needs the running TUI. They never start the TUI and never
-ask for input. Flags and words can come in any order:
+changes state (`sessions link`) or moves the focus (`jump`) needs the running TUI. They
+never start the TUI and never ask for input. Flags and words can come in any order:
 `cogitator sessions --limit 2 list` is `cogitator sessions list --limit 2`.
 
 - `cogitator sessions list [--limit N] [--since DUR] [--repo R] [--task TRACKER:ID] [--live]`:
@@ -123,6 +123,8 @@ ask for input. Flags and words can come in any order:
   now, in the order of `cogitator agents list` (the most urgent first), then the launches
   that still wait for their session. `--all` adds the other sessions that changed in the
   last 24 hours, newest first. See [Standup](#standup).
+- `cogitator jump <handle> [--client C]`: moves a multiplexer client to one session. It
+  focuses a session that runs and resumes a stopped one in its directory. See [Jump](#jump).
 
 A **handle** is `<harness>:<session-id>`, matched exactly, or an absolute directory. There
 is no prefix match and no short form; each row carries its handle. A directory names its
@@ -140,6 +142,8 @@ also prints one line for a person on stderr. There is no `--json` flag.
   "counts": {"needs_you": 0, "working": 0, "done": 0, "idle": 0}}
 {"ok": true, "schema": 1, "tui": "running", "session": ROW, "record": RECORD}
 {"ok": true, "schema": 1, "tui": "running", "session": ROW}
+{"ok": true, "schema": 1, "tui": "running",
+  "jump": {"outcome": "focused", "handle": "", "dir": ""}}
 {"ok": false, "schema": 1, "error": {"code": "unknown_handle", "class": "not_found",
   "message": "", "hint": "", "retry": "none", "candidates": [], "state": {}}}
 ```
@@ -150,7 +154,8 @@ also prints one line for a person on stderr. There is no `--json` flag.
   succeeds from the record files, and each `live` is `null`.
 - `sessions list` and `sessions search` give `sessions`. `standup` gives `sessions` and
   `counts`. `sessions show` gives `session` (a row) and `record` (the record file as stored,
-  with the full text). `sessions link` gives `session`: the row after the change.
+  with the full text). `sessions link` gives `session`: the row after the change. `jump`
+  gives `jump` (see [Jump](#jump)).
 - `error.retry` is `none` or `same_command`. `error.candidates` lists the choices of an
   ambiguous handle, or the session that holds a duplicate task, as short rows: `handle`,
   `dir`, `name`, `purpose`, `updated_at`, `live.group`.
@@ -245,6 +250,31 @@ One task has one place of work. When a session in another directory that still e
 the task, the command changes nothing and returns `duplicate_task`, with that session in
 `error.candidates`. Sessions in the same directory can share a task.
 
+### Jump
+
+`jump` moves a multiplexer client to one session. The running TUI does the move, through
+the launch path of a key press, so the command needs the running TUI. With the TUI closed
+it returns `not_running`.
+
+- A session that runs now: the TUI focuses its agent. `outcome` is `focused`. The command
+  returns when the TUI has the request in its queue; it does not wait for the focus.
+- A stopped session whose directory exists: the TUI starts the harness of the record again
+  with that session ID (`claude --resume <id>`, `codex resume <id>`), not with the newest
+  session of the directory. `outcome` is `resumed`. When the window of the directory still
+  runs a process, the TUI selects that window and starts nothing; `outcome` is `focused`.
+- A stopped session below a worktree or a workspace session directory resumes from that
+  directory, in the window that the directory has.
+- A stopped session whose directory is gone: `dir_gone`. `sessions show` still answers.
+- A directory with no record and one live agent (an omp or opencode agent, for example):
+  the TUI focuses that agent. Its `handle` in the result is `<harness>:<session-id>`.
+
+`jump` gives `handle` (the session that the handle named) and `dir` (its directory).
+`--client C` names the multiplexer client to move; with no `--client` the TUI moves its own
+client. A launch error also shows as a message on that client.
+
+The command waits 10 seconds at most for the launch. After that it returns `busy`; the TUI
+can still finish the launch, and the same command is safe to run again.
+
 ### Exit codes
 
 The exit code is the class of the outcome, so a caller can branch without a parse.
@@ -252,17 +282,17 @@ The exit code is the class of the outcome, so a caller can branch without a pars
 | Exit | Class         | Meaning                                                    | Codes                         |
 | ---- | ------------- | ---------------------------------------------------------- | ----------------------------- |
 | 0    | ok            | success                                                    |                               |
-| 1    | `failed`      | the command started and failed                             | `internal`, `write_failed`    |
+| 1    | `failed`      | the command started and failed                             | `internal`, `write_failed`, `launch_failed` |
 | 2    | `usage`       | bad arguments; `hint` holds the usage                      | `bad_args`                    |
 | 3    | `unavailable` | the command needs the TUI and cannot reach it              | `not_running`, `unreachable`, `tui_outdated` |
 | 4    | `not_found`   | no session has this handle                                 | `unknown_handle`              |
 | 5    | `ambiguous`   | `error.candidates` lists the choices                       | `ambiguous_handle`            |
-| 6    | `refused`     | a rule refused the request; nothing changed                | `duplicate_task`              |
+| 6    | `refused`     | a rule refused the request; nothing changed                | `duplicate_task`, `dir_gone`  |
 | 7    | `retry`       | busy; the same command is safe to run again                | `busy`                        |
 
 `sessions list`, `sessions search`, `sessions show` and `standup` return only `internal`,
 `bad_args`, `unknown_handle` and `ambiguous_handle`. The other codes come from a command
-that changes state, such as `sessions link`:
+that needs the running TUI, such as `sessions link` and `jump`:
 
 - `not_running`: no TUI serves the feed socket. Start cogitator.
 - `unreachable`: this process must not connect to the feed socket (a sandbox, for example).
@@ -270,8 +300,12 @@ that changes state, such as `sessions link`:
 - `tui_outdated`: the TUI that runs is older than the command and does not have the
   operation. Restart cogitator.
 - `duplicate_task`: a session in another directory that still exists holds the task.
-- `busy`: the TUI did not finish the change in time. The same command is safe to run again.
+- `dir_gone`: the directory of the stopped session of a `jump` does not exist.
+- `busy`: the TUI did not finish the change or the launch in time, or its action queue is
+  full. The same command is safe to run again.
 - `write_failed`: the TUI could not write the record file.
+- `launch_failed`: the TUI could not launch the session of a `jump`. `message` holds the
+  error of the multiplexer.
 
 ## Hook subcommands
 

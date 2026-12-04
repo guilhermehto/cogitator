@@ -192,6 +192,32 @@ func TestRoutesStandupWithoutStartingTUI(t *testing.T) {
 	}
 }
 
+func TestRoutesJumpWithoutStartingTUI(t *testing.T) {
+	p, calls, out := newTestProgram(t, true)
+	row := slices.IndexFunc(p.subcommands, func(sub subcommand) bool { return sub.name == "jump" })
+	if row < 0 {
+		t.Fatalf("subcommands = %v, want jump", p.subcommands)
+	}
+	// The real handler exits the process, so only the route is under test.
+	p.subcommands[row].run = func(args []string) {
+		calls.subcommand = append(calls.subcommand, args)
+	}
+	jumpArgs := []string{"claude-code:abc", "--client", "/dev/ttys001"}
+
+	routedCode := p.run(append([]string{"jump"}, jumpArgs...))
+	unknownCode := p.run([]string{"jmp"})
+
+	if routedCode != 0 || len(calls.subcommand) != 1 || !slices.Equal(calls.subcommand[0], jumpArgs) {
+		t.Errorf("exit code = %d, handler calls = %v, want 0 and one call with %v", routedCode, calls.subcommand, jumpArgs)
+	}
+	if calls.tui != 0 {
+		t.Errorf("TUI started %d times, want 0", calls.tui)
+	}
+	if stderr := out.stderr.String(); unknownCode != 2 || !strings.Contains(stderr, "jump") {
+		t.Errorf("unknown command: exit code = %d, stderr = %q, want 2 and jump in the list", unknownCode, stderr)
+	}
+}
+
 func TestRefusesTUIWithoutTerminal(t *testing.T) {
 	for _, args := range [][]string{nil, {"--bell"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {

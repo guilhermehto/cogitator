@@ -23,6 +23,8 @@ const (
 	CodeBusy            = "busy"
 	CodeWriteFailed     = "write_failed"
 	CodeInternal        = "internal"
+	CodeDirGone         = "dir_gone"
+	CodeLaunchFailed    = "launch_failed"
 )
 
 // RecordWriter is the part of the record store that changes a record.
@@ -38,6 +40,9 @@ type Options struct {
 	Records records.Reader
 	// Live gives the sessions that run now. Nil means that none runs.
 	Live func() []records.LiveSession
+	// Actions is the action queue of the TUI. With no queue, each operation
+	// that moves the focus fails.
+	Actions chan<- agentfeed.Action
 }
 
 // Service runs the write operations. Its methods are safe for concurrent
@@ -46,6 +51,7 @@ type Service struct {
 	writer  RecordWriter
 	records records.Reader
 	live    func() []records.LiveSession
+	actions chan<- agentfeed.Action
 
 	// writes lets one operation at a time read the records and then change
 	// them, so a rule that it checked still holds when it writes.
@@ -61,14 +67,17 @@ func New(opts Options) *Service {
 		live = func() []records.LiveSession { return nil }
 	}
 
-	return &Service{writer: opts.Writer, records: opts.Records, live: live}
+	return &Service{writer: opts.Writer, records: opts.Records, live: live, actions: opts.Actions}
 }
 
-// Call runs the operation op with args.
-func (s *Service) Call(ctx context.Context, op string, args json.RawMessage, _ string) (any, *agentfeed.OpError) {
+// Call runs the operation op with args. client is the multiplexer client that
+// an operation moves; empty is the client of the TUI.
+func (s *Service) Call(ctx context.Context, op string, args json.RawMessage, client string) (any, *agentfeed.OpError) {
 	switch op {
 	case OpLink:
 		return s.link(ctx, args)
+	case OpJump:
+		return s.jump(ctx, args, client)
 	}
 	return nil, agentfeed.UnknownOp(op)
 }

@@ -152,3 +152,22 @@ func TestSocketIsOwnerOnly(t *testing.T) {
 		t.Fatalf("perm = %o, want 600", perm)
 	}
 }
+
+func TestDoForGivesTheOperationTheClientOfTheCaller(t *testing.T) {
+	ops := newFakeOps()
+	client, _ := startOpsServer(t, ops)
+
+	if _, err := client.DoFor(context.Background(), "/dev/ttys001", "x", nil, 0); err != nil {
+		t.Fatalf("DoFor: %v", err)
+	}
+	if call := <-ops.calls; call.client != "/dev/ttys001" {
+		t.Errorf("the operation got client %q, want /dev/ttys001", call.client)
+	}
+
+	if _, err := client.Do(context.Background(), "x", nil, 0); err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	if call := <-ops.calls; call.client != "" {
+		t.Errorf("the operation got client %q after a Do, want none", call.client)
+	}
+}
