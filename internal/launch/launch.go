@@ -29,6 +29,9 @@ type Target struct {
 	// ResumeToken resumes a specific session; empty lets the harness resume
 	// its most recent session for Dir or launch fresh.
 	ResumeToken string
+	// SessionDir is the directory that the session of ResumeToken ran in, when
+	// that is not Dir. Empty means the session ran in Dir.
+	SessionDir string
 }
 
 // Options controls how a launch selects its window.
@@ -79,7 +82,7 @@ type Result struct {
 func Argv(target Target, harnesses Harnesses, defaultKind string) (argv []string, overrideKind harness.Kind) {
 	kind, token, overrideKind := launchKind(target, defaultKind)
 
-	return harnessArgv(harnesses, kind, target.Dir, token), overrideKind
+	return harnessArgv(harnesses, kind, target, token), overrideKind
 }
 
 // launchKind resolves the harness kind and the resume token of a launch.
@@ -225,15 +228,27 @@ func kindOrOpenCode(kind string) harness.Kind {
 	return harness.Kind(kind)
 }
 
-func harnessArgv(harnesses Harnesses, kind harness.Kind, dir string, token harness.ResumeToken) []string {
+func harnessArgv(harnesses Harnesses, kind harness.Kind, target Target, token harness.ResumeToken) []string {
 	if harnesses != nil {
 		if h, err := harnesses.Get(kind); err == nil {
-			if argv := h.LaunchArgv(dir, token); len(argv) > 0 {
+			if argv := launchOrResumeArgv(h, target, token); len(argv) > 0 {
 				return argv
 			}
 		}
 	}
-	return fallbackArgv(dir)
+	return fallbackArgv(target.Dir)
+}
+
+// launchOrResumeArgv names the session directory of target for a harness that
+// needs it to resume from another directory. token is the resume token that
+// survived a harness override, so it wins over target.ResumeToken.
+func launchOrResumeArgv(h harness.Harness, target Target, token harness.ResumeToken) []string {
+	resumer, namesSessionDir := h.(harness.SessionDirResumer)
+	if namesSessionDir && token != "" && target.SessionDir != "" {
+		return resumer.ResumeArgvIn(target.SessionDir, token)
+	}
+
+	return h.LaunchArgv(target.Dir, token)
 }
 
 // newSessionArgv resolves the argv of a new session from spec. A harness that

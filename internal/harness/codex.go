@@ -11,6 +11,10 @@ package harness
 //   - Fresh launch (empty token): argv = ["codex"]
 //   - Resume a specific session (non-empty token = session UUID from roster):
 //     argv = ["codex", "resume", "<token>"]
+//   - Resume a session from a directory it did not run in:
+//     argv = ["codex", "resume", "<token>", "-C", "<session dir>"]. Without
+//     -C Codex asks which working directory to use (testdata/launch/README.md,
+//     difference 8).
 //   - New session with a first prompt: argv = ["codex", "--", "<prompt>"]
 //     (testdata/launch/README.md). Codex takes no session ID and no name at
 //     launch.
@@ -56,6 +60,12 @@ func (codexHarness) LaunchArgv(_ string, token ResumeToken) []string {
 		return []string{"codex", "resume", token}
 	}
 	return []string{"codex"}
+}
+
+// ResumeArgvIn returns the argv that resumes the session of token in
+// sessionDir, whatever the working directory of the process is.
+func (codexHarness) ResumeArgvIn(sessionDir string, token ResumeToken) []string {
+	return []string{"codex", "resume", token, "-C", sessionDir}
 }
 
 // LaunchArgvWith returns the argv that starts a new Codex session with the

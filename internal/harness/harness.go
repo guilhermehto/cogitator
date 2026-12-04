@@ -113,6 +113,15 @@ type PromptLauncher interface {
 	LaunchArgvWith(worktree string, spec LaunchSpec) (argv []string, sessionID string)
 }
 
+// SessionDirResumer is the optional interface of a harness that asks the user
+// for a working directory when a session resumes from a directory it did not
+// run in.
+type SessionDirResumer interface {
+	// ResumeArgvIn returns the argv that resumes the session of token, which
+	// ran in sessionDir, from a process that starts in another directory.
+	ResumeArgvIn(sessionDir string, token ResumeToken) []string
+}
+
 // ErrFirstPromptUnsupported reports a first prompt for a harness that cannot
 // take one at launch.
 var ErrFirstPromptUnsupported = errors.New("harness: no first prompt at launch")

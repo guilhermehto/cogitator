@@ -794,6 +794,9 @@ type launchTarget struct {
 	// session; empty lets the harness resume its own most-recent session for
 	// dir (or launch fresh).
 	resumeToken string
+	// sessionDir is the directory that the session of resumeToken ran in,
+	// when that is not dir. Empty means the session ran in dir.
+	sessionDir string
 	// provider and sessionID identify the session that was selected so the
 	// Update handler can mark it viewed (clearing any AttnFinished badge).
 	// Empty when the target has no associated session.
@@ -819,6 +822,7 @@ func (t launchTarget) launchSpec() launch.Target {
 		Harness:              t.harness,
 		HarnessAuthoritative: t.harnessAuthoritative,
 		ResumeToken:          t.resumeToken,
+		SessionDir:           t.sessionDir,
 	}
 }
 

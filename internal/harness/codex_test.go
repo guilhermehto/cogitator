@@ -70,3 +70,32 @@ func TestCodex_LaunchArgv(t *testing.T) {
 		})
 	}
 }
+
+func TestCodex_ResumeArgvInNamesTheSessionDirectory(t *testing.T) {
+	h, err := harness.DefaultRegistry.Get(harness.KindCodex)
+	if err != nil {
+		t.Fatalf("Get(%q): %v", harness.KindCodex, err)
+	}
+
+	resumer, ok := h.(harness.SessionDirResumer)
+	if !ok {
+		t.Fatal("the Codex harness is no SessionDirResumer")
+	}
+
+	got := resumer.ResumeArgvIn("/some/worktree/services/api", "ses-123")
+	want := []string{"codex", "resume", "ses-123", "-C", "/some/worktree/services/api"}
+	if !equalSlice(got, want) {
+		t.Errorf("ResumeArgvIn = %v, want %v", got, want)
+	}
+}
+
+func TestClaudeCode_ResumesFromAnotherDirectoryWithNoSessionDirectory(t *testing.T) {
+	h, err := harness.DefaultRegistry.Get(harness.KindClaudeCode)
+	if err != nil {
+		t.Fatalf("Get(%q): %v", harness.KindClaudeCode, err)
+	}
+
+	if _, ok := h.(harness.SessionDirResumer); ok {
+		t.Error("the Claude Code harness is a SessionDirResumer, want the plain resume argv from each directory")
+	}
+}

@@ -283,21 +283,48 @@ func TestFeedJumpResumesASessionBelowAManagedPlaceInTheWindowOfThePlace(t *testi
 	if err := os.MkdirAll(subdir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+
+	tests := []struct {
+		harness string
+		argv    []string
+	}{
+		{"claude-code", []string{"claude", "--resume", "ses_S"}},
+		{"codex", []string{"codex", "resume", "ses_S", "-C", subdir}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.harness, func(t *testing.T) {
+			tmux := &fakeMux{available: true, findWindowResult: "s:1", processAlive: false}
+			m := rebuildAgents(t, jumpTestModel(tmux), []settings.Row{worktreeRow(place, settings.StateStopped, state.AttnInactive)})
+			action, reply := jumpAction(agentfeed.Target{Dir: subdir, Name: "api", Harness: tt.harness, SessionID: "ses_S"})
+
+			m.handleFeedAction(action)()
+
+			if !slices.Equal(tmux.findWindowCalls, []string{place}) {
+				t.Fatalf("window lookups = %v, want [%s]", tmux.findWindowCalls, place)
+			}
+			wantRelaunch := relaunchCall{target: "s:1", argv: tt.argv}
+			if len(tmux.relaunchCalls) != 1 || !reflect.DeepEqual(tmux.relaunchCalls[0], wantRelaunch) {
+				t.Fatalf("relaunches = %+v, want [%+v]", tmux.relaunchCalls, wantRelaunch)
+			}
+			if result := <-reply; !result.Launched || result.Err != nil {
+				t.Fatalf("reply = %+v, want a launch with no error", result)
+			}
+		})
+	}
+}
+
+func TestFeedJumpResumesACodexSessionOfAManagedPlaceWithNoSessionDirectory(t *testing.T) {
+	place := canonicalTempDir(t)
 	tmux := &fakeMux{available: true, findWindowResult: "s:1", processAlive: false}
 	m := rebuildAgents(t, jumpTestModel(tmux), []settings.Row{worktreeRow(place, settings.StateStopped, state.AttnInactive)})
-	action, reply := jumpAction(agentfeed.Target{Dir: subdir, Name: "api", Harness: "claude-code", SessionID: "ses_S"})
+	action, _ := jumpAction(agentfeed.Target{Dir: place, Name: "feat", Harness: "codex", SessionID: "ses_S"})
 
 	m.handleFeedAction(action)()
 
-	if !slices.Equal(tmux.findWindowCalls, []string{place}) {
-		t.Fatalf("window lookups = %v, want [%s]", tmux.findWindowCalls, place)
-	}
-	wantRelaunch := relaunchCall{target: "s:1", argv: []string{"claude", "--resume", "ses_S"}}
+	wantRelaunch := relaunchCall{target: "s:1", argv: []string{"codex", "resume", "ses_S"}}
 	if len(tmux.relaunchCalls) != 1 || !reflect.DeepEqual(tmux.relaunchCalls[0], wantRelaunch) {
 		t.Fatalf("relaunches = %+v, want [%+v]", tmux.relaunchCalls, wantRelaunch)
-	}
-	if result := <-reply; !result.Launched || result.Err != nil {
-		t.Fatalf("reply = %+v, want a launch with no error", result)
 	}
 }
 

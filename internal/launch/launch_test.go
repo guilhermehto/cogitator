@@ -69,14 +69,19 @@ func (f *fakeBackend) Select(window mux.Target, mode mux.LaunchMode, client stri
 }
 
 // fakeHarnesses knows the kinds "claude-code" and "codex". Each launches as
-// "<kind> <dir>", plus "--resume <token>" when a token is given.
+// "<kind> <dir>", plus "--resume <token>" when a token is given. Only "codex"
+// can name the directory of the session that it resumes.
 type fakeHarnesses struct{}
 
 func (fakeHarnesses) Get(kind harness.Kind) (harness.Harness, error) {
-	if kind != "claude-code" && kind != "codex" {
+	switch kind {
+	case "claude-code":
+		return fakeHarness{kind: kind}, nil
+	case "codex":
+		return sessionDirHarness{fakeHarness{kind: kind}}, nil
+	default:
 		return nil, fmt.Errorf("unknown harness %q", kind)
 	}
-	return fakeHarness{kind: kind}, nil
 }
 
 type fakeHarness struct{ kind harness.Kind }
@@ -91,6 +96,14 @@ func (h fakeHarness) LaunchArgv(worktree string, token harness.ResumeToken) []st
 		argv = append(argv, "--resume", token)
 	}
 	return argv
+}
+
+// sessionDirHarness resumes a session from another directory as
+// "<kind> --resume <token> --session-dir <dir>".
+type sessionDirHarness struct{ fakeHarness }
+
+func (h sessionDirHarness) ResumeArgvIn(sessionDir string, token harness.ResumeToken) []string {
+	return []string{string(h.kind), "--resume", token, "--session-dir", sessionDir}
 }
 
 type fakeGit struct {
@@ -162,6 +175,32 @@ func TestArgv(t *testing.T) {
 			harnesses:   fakeHarnesses{},
 			defaultKind: "claude-code",
 			wantArgv:    []string{"codex", "/wt", "--resume", "sess-1"},
+		},
+		{
+			name:      "names the session directory of a resume from another directory",
+			target:    Target{Dir: "/wt", Harness: "codex", ResumeToken: "sess-1", SessionDir: "/wt/api"},
+			harnesses: fakeHarnesses{},
+			wantArgv:  []string{"codex", "--resume", "sess-1", "--session-dir", "/wt/api"},
+		},
+		{
+			name:      "resumes as before with a harness that needs no session directory",
+			target:    Target{Dir: "/wt", Harness: "claude-code", ResumeToken: "sess-1", SessionDir: "/wt/api"},
+			harnesses: fakeHarnesses{},
+			wantArgv:  []string{"claude-code", "/wt", "--resume", "sess-1"},
+		},
+		{
+			name:      "launches fresh with a session directory and no resume token",
+			target:    Target{Dir: "/wt", Harness: "codex", SessionDir: "/wt/api"},
+			harnesses: fakeHarnesses{},
+			wantArgv:  []string{"codex", "/wt"},
+		},
+		{
+			name:         "a default kind that overrides the harness drops the session directory",
+			target:       Target{Dir: "/wt", Harness: "claude-code", ResumeToken: "sess-1", SessionDir: "/wt/api"},
+			harnesses:    fakeHarnesses{},
+			defaultKind:  "codex",
+			wantArgv:     []string{"codex", "/wt"},
+			wantOverride: "codex",
 		},
 		{
 			name:      "falls back to opencode when the harness is unknown",

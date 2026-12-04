@@ -307,11 +307,14 @@ func (m *model) resumeSession(action agentfeed.Action) tea.Cmd {
 
 // sessionLaunchTarget resumes session with its own harness and session ID. A
 // session below a managed place resumes from that place, in the window that
-// the place has, instead of a second window for the subdirectory.
+// the place has, instead of a second window for the subdirectory. The target
+// then names the directory of the session, for a harness that needs it.
 func (m model) sessionLaunchTarget(session agentfeed.Target) launchTarget {
 	target, managed := m.enclosingPlaceTarget(session.Dir)
 	if !managed {
 		target = launchTarget{dir: session.Dir, name: session.Name}
+	} else if !sameDir(target.dir, session.Dir) {
+		target.sessionDir = session.Dir
 	}
 
 	target.harness = session.Harness
