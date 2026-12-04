@@ -51,13 +51,32 @@ type outcome struct {
 	stderr   string
 }
 
+// saved is what the record files hold when a command runs.
+type saved struct {
+	records  []records.Record
+	launches []records.Pending
+}
+
+// command is one command word of the CLI, for example agentcli.CLI.Sessions.
+type command func(cli agentcli.CLI, ctx context.Context, args []string) int
+
 // run runs `cogitator sessions <args>` on record files that hold recs.
 func run(t *testing.T, feed agentcli.Feed, recs []records.Record, args ...string) outcome {
 	t.Helper()
 
+	return runCommand(t, agentcli.CLI.Sessions, feed, saved{records: recs}, args...)
+}
+
+// runCommand runs command with args on record files that hold files.
+func runCommand(t *testing.T, command command, feed agentcli.Feed, files saved, args ...string) outcome {
+	t.Helper()
+
 	recordsDir := records.Dir(t.TempDir())
-	for _, rec := range recs {
+	for _, rec := range files.records {
 		writeRecord(t, recordsDir, rec)
+	}
+	for _, launch := range files.launches {
+		writeLaunch(t, recordsDir, launch)
 	}
 
 	var stdout, stderr bytes.Buffer
@@ -69,8 +88,26 @@ func run(t *testing.T, feed agentcli.Feed, recs []records.Record, args ...string
 		Now:         func() time.Time { return now },
 	}
 
-	exitCode := cli.Sessions(context.Background(), args)
+	exitCode := command(cli, context.Background(), args)
 	return outcome{exitCode: exitCode, stdout: stdout.String(), stderr: stderr.String()}
+}
+
+func writeLaunch(t *testing.T, recordsDir string, launch records.Pending) {
+	t.Helper()
+
+	launch.Schema = 1
+	data, err := json.Marshal(launch)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(recordsDir, "pending", launch.LaunchID+".json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func writeRecord(t *testing.T, recordsDir string, rec records.Record) {

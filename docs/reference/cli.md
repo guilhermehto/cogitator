@@ -113,7 +113,13 @@ start the TUI and never ask for input. Flags and words can come in any order:
   `--since` takes a Go duration (`36h`, `90m`) and keeps the sessions that changed in that
   time. `--repo` takes an absolute repository path or the exact base name of one. `--task`
   keeps the sessions that show that task. `--live` keeps the sessions that run now.
+- `cogitator sessions search <words...> [--limit N]`: the sessions that hold each word, best
+  first. `--limit` defaults to 10. See [Search](#search).
 - `cogitator sessions show <handle>`: one session, with the full stored record.
+- `cogitator standup [--all]`: what each agent does now. The rows are the agents that run
+  now, in the order of `cogitator agents list` (the most urgent first), then the launches
+  that still wait for their session. `--all` adds the other sessions that changed in the
+  last 24 hours, newest first. See [Standup](#standup).
 
 A **handle** is `<harness>:<session-id>`, matched exactly, or an absolute directory. There
 is no prefix match and no short form; each row carries its handle. A directory names its
@@ -127,6 +133,8 @@ also prints one line for a person on stderr. There is no `--json` flag.
 
 ```json
 {"ok": true, "schema": 1, "tui": "running", "sessions": [ROW]}
+{"ok": true, "schema": 1, "tui": "running", "sessions": [ROW],
+  "counts": {"needs_you": 0, "working": 0, "done": 0, "idle": 0}}
 {"ok": true, "schema": 1, "tui": "running", "session": ROW, "record": RECORD}
 {"ok": false, "schema": 1, "error": {"code": "unknown_handle", "class": "not_found",
   "message": "", "hint": "", "retry": "none", "candidates": [], "state": {}}}
@@ -136,8 +144,9 @@ also prints one line for a person on stderr. There is no `--json` flag.
   socket, and `unreachable` when a TUI may run but this process got no answer from it (a
   sandbox that blocks the socket, for example). In the last two cases the command still
   succeeds from the record files, and each `live` is `null`.
-- `sessions list` gives `sessions`. `sessions show` gives `session` (a row) and `record`
-  (the record file as stored, with the full text).
+- `sessions list` and `sessions search` give `sessions`. `standup` gives `sessions` and
+  `counts`. `sessions show` gives `session` (a row) and `record` (the record file as stored,
+  with the full text).
 - `error.retry` is `none` or `same_command`. `error.candidates` lists the choices of an
   ambiguous handle as short rows: `handle`, `dir`, `name`, `purpose`, `updated_at`,
   `live.group`.
@@ -148,7 +157,7 @@ also prints one line for a person on stderr. There is no `--json` flag.
 
 | Field                                                     | Meaning                                                                                                                              |
 | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `handle`                                                  | `<harness>:<session-id>`; pass it to `sessions show`                                                                                 |
+| `handle`                                                  | `<harness>:<session-id>`; pass it to `sessions show`. The directory, for a `standup` row that no record describes                    |
 | `harness`, `session_id`                                   | the harness (`claude-code`, `codex`) and its session ID                                                                              |
 | `dir`, `dir_exists`                                       | the session directory, and whether it exists now                                                                                     |
 | `place`, `repos`, `branch`                                | `worktree`, `workspace` or `other` (empty when not known yet); the repositories and the branch                                       |
@@ -162,6 +171,7 @@ also prints one line for a person on stderr. There is no `--json` flag.
 | `last_reply`                                              | the latest reply of the agent                                                                                                        |
 | `updated_at`                                              | the time of the last recorded change                                                                                                 |
 | `live`                                                    | `{agent_id, state, attention, group, last_activity}` when the session runs now, else `null`                                          |
+| `score`, `matched`                                        | `sessions search` only: the score of the session, and the fields that hold a word (see below)                                        |
 
 Times are RFC 3339 in UTC; an unknown time is `""`. Text in a row is cut to 240 runes;
 `sessions show` gives the full stored text in `record`.
@@ -173,6 +183,43 @@ in its directory. A stopped agent marks none.
 A session with no task and no purpose of its own, in a worktree or a workspace session
 directory, shows the task and purpose of the newest session in that directory that has one,
 with `task_inherited` true. Nothing is copied into its record.
+
+### Search
+
+`sessions search` reads each record; there is no index. A field holds a word when the word
+is a part of its text, with no regard to letter case. A session matches when each word is
+in one field at least. A quoted phrase is one word:
+`cogitator sessions search "token migration"`.
+
+`score` is the sum, for each word, of the weights of the fields that hold it. `matched`
+names those fields, heaviest first. Rows with the same score are newest first.
+
+| Weight | Name in `matched`                                           | Text                                                          |
+| ------ | ----------------------------------------------------------- | ------------------------------------------------------------- |
+| 8      | `task.id`, `task.title`                                     | the task that the row shows, also when it is inherited        |
+| 6      | `purpose`                                                   | the purpose that the row shows with `purpose_source` explicit |
+| 5      | `name`, `branch`, `repos`, `workspace`, `workspace_session` | `repos` is the base name of each repository                   |
+| 4      | `title`                                                     | the title the harness gave the session                        |
+| 3      | `first_prompt`                                              | the first prompt                                              |
+| 2      | `recent_prompts`                                            | the last 5 prompts, without the first prompt                  |
+| 1      | `last_reply`                                                | the latest reply of the agent                                 |
+
+The search reads the full stored text, not the text that a row cuts to 240 runes.
+
+### Standup
+
+`standup` joins the agents of the running TUI with their records. An agent that no record
+describes (its harness keeps no records, or its session sent no event yet) still gets a
+row: its `handle` is its directory, and its place, branch and title come from the TUI. A
+launch that waits for its session is a row with `session_id` `""`, its directory as
+`handle` and `live` `null`. A stopped agent gets no row.
+
+`counts` holds the number of agents that run now in each group of `cogitator agents list`:
+`needs_you`, `working`, `done` and `idle`. It does not count the launches or the rows that
+`--all` adds.
+
+When the TUI gives no list (`tui` is `not_running` or `unreachable`), `standup` returns the
+sessions that changed in the last 24 hours, each with `live` `null`, and each count is 0.
 
 ### Exit codes
 
@@ -189,7 +236,8 @@ The exit code is the class of the outcome, so a caller can branch without a pars
 | 6    | `refused`     | a rule refused the request; nothing changed                |                               |
 | 7    | `retry`       | busy; the same command is safe to run again                |                               |
 
-`sessions list` and `sessions show` return only the codes in the table.
+`sessions list`, `sessions search`, `sessions show` and `standup` return only the codes in
+the table.
 
 ## Hook subcommands
 

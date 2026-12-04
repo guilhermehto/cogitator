@@ -15,6 +15,7 @@ import (
 
 const (
 	sessionsUsage = "usage: cogitator sessions list [--limit N] [--since DUR] [--repo R] [--task TRACKER:ID] [--live]" +
+		" | cogitator sessions search <words...> [--limit N]" +
 		" | cogitator sessions show <handle>"
 
 	handleHint = "a handle is <harness>:<session-id> or an absolute directory; `cogitator sessions list` gives the handle of each session"
@@ -37,6 +38,7 @@ type showReply struct {
 func (c CLI) Sessions(ctx context.Context, args []string) int {
 	verbs := []verb{
 		{name: "list", bind: c.bindList},
+		{name: "search", bind: c.bindSearch},
 		{name: "show", bind: c.bindShow},
 	}
 
@@ -135,29 +137,47 @@ func handleFailure(err error) *failure {
 	return failed
 }
 
-// loadSessions reads the record files in this process and joins them with
-// the agents of the running TUI. A feed that gives no list is no error: the
+// recordSource is what a read command reads: the record files, joined with
+// the agents of the running TUI.
+type recordSource struct {
+	tui      agentfeed.DialState
+	reader   records.Reader
+	sessions records.Sessions
+	// list holds the agents of the feed, the most urgent first. It is empty
+	// when the feed gave no list.
+	list []agents.Agent
+	// live holds the agents of list that run now, in the same order.
+	live []records.LiveSession
+}
+
+// loadSource reads the record files in this process and joins them with the
+// agents of the running TUI. A feed that gives no list is no error: the
 // sessions are then all not live, and the state of the TUI tells why.
-func (c CLI) loadSessions(ctx context.Context) (records.Sessions, agentfeed.DialState, *failure) {
+func (c CLI) loadSource(ctx context.Context) (recordSource, *failure) {
 	reader, err := c.OpenRecords()
 	if err != nil {
-		return records.Sessions{}, "", fail(codeInternal, "cannot find the session records: "+err.Error())
+		return recordSource{}, fail(codeInternal, "cannot find the session records: "+err.Error())
 	}
 
-	tui := agentfeed.Running
-	var live []records.LiveSession
-	list, err := c.Feed.List(ctx)
-	if err != nil {
-		tui = c.stateOfSilentFeed(ctx)
-	} else if live, err = liveSessions(list); err != nil {
-		return records.Sessions{}, "", fail(codeInternal, "cannot read the agent list of the TUI")
+	source := recordSource{tui: agentfeed.Running, reader: reader}
+	if source.list, err = c.Feed.List(ctx); err != nil {
+		source.tui = c.stateOfSilentFeed(ctx)
+		source.list = nil
 	}
 
-	sessions, err := records.LoadSessions(reader, live)
-	if err != nil {
-		return records.Sessions{}, "", fail(codeInternal, "cannot read the session records: "+err.Error())
+	if source.live, err = liveSessions(source.list); err != nil {
+		return recordSource{}, fail(codeInternal, "cannot read the agent list of the TUI")
 	}
-	return sessions, tui, nil
+	if source.sessions, err = records.LoadSessions(reader, source.live); err != nil {
+		return recordSource{}, fail(codeInternal, "cannot read the session records: "+err.Error())
+	}
+	return source, nil
+}
+
+// loadSessions returns the sessions of loadSource and the state of the TUI.
+func (c CLI) loadSessions(ctx context.Context) (records.Sessions, agentfeed.DialState, *failure) {
+	source, failed := c.loadSource(ctx)
+	return source.sessions, source.tui, failed
 }
 
 // stateOfSilentFeed tells why the feed gave no list. A socket that accepts a

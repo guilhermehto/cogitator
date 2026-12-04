@@ -160,6 +160,31 @@ func TestRoutesHarnessExecWithoutListingIt(t *testing.T) {
 	}
 }
 
+func TestRoutesStandupWithoutStartingTUI(t *testing.T) {
+	p, calls, out := newTestProgram(t, true)
+	row := slices.IndexFunc(p.subcommands, func(sub subcommand) bool { return sub.name == "standup" })
+	if row < 0 {
+		t.Fatalf("subcommands = %v, want standup", p.subcommands)
+	}
+	// The real handler exits the process, so only the route is under test.
+	p.subcommands[row].run = func(args []string) {
+		calls.subcommand = append(calls.subcommand, args)
+	}
+
+	routedCode := p.run([]string{"standup", "--all"})
+	unknownCode := p.run([]string{"sesions"})
+
+	if routedCode != 0 || len(calls.subcommand) != 1 || !slices.Equal(calls.subcommand[0], []string{"--all"}) {
+		t.Errorf("exit code = %d, handler calls = %v, want 0 and one call with [--all]", routedCode, calls.subcommand)
+	}
+	if calls.tui != 0 {
+		t.Errorf("TUI started %d times, want 0", calls.tui)
+	}
+	if stderr := out.stderr.String(); unknownCode != 2 || !strings.Contains(stderr, "standup") {
+		t.Errorf("unknown command: exit code = %d, stderr = %q, want 2 and standup in the list", unknownCode, stderr)
+	}
+}
+
 func TestRefusesTUIWithoutTerminal(t *testing.T) {
 	for _, args := range [][]string{nil, {"--bell"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {

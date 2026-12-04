@@ -159,10 +159,7 @@ func newestFreeRecord(recs []Record, joined map[Key]Live, session LiveSession) (
 
 // List returns the rows that query selects, newest first.
 func (s Sessions) List(query ListQuery) []Row {
-	limit := MaxRows
-	if query.Limit > 0 {
-		limit = min(query.Limit, MaxRows)
-	}
+	limit := rowLimit(query.Limit)
 	matchesRepo := repoMatcher(query.Repo)
 
 	rows := []Row{}
@@ -175,6 +172,15 @@ func (s Sessions) List(query ListQuery) []Row {
 		}
 	}
 	return rows
+}
+
+// rowLimit returns the most rows of a query that asks for requested rows.
+// Zero, and each value above MaxRows, gives MaxRows.
+func rowLimit(requested int) int {
+	if requested > 0 {
+		return min(requested, MaxRows)
+	}
+	return MaxRows
 }
 
 func (s Sessions) selects(query ListQuery, rec Record) bool {
