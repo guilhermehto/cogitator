@@ -218,6 +218,32 @@ func TestRoutesJumpWithoutStartingTUI(t *testing.T) {
 	}
 }
 
+func TestRoutesGuideWithoutStartingTUI(t *testing.T) {
+	p, calls, out := newTestProgram(t, true)
+	row := slices.IndexFunc(p.subcommands, func(sub subcommand) bool { return sub.name == "guide" })
+	if row < 0 {
+		t.Fatalf("subcommands = %v, want guide", p.subcommands)
+	}
+	// The real handler exits the process, so only the route is under test.
+	p.subcommands[row].run = func(args []string) {
+		calls.subcommand = append(calls.subcommand, args)
+	}
+	guideArgs := []string{"errors", "--skill"}
+
+	routedCode := p.run(append([]string{"guide"}, guideArgs...))
+	unknownCode := p.run([]string{"giude"})
+
+	if routedCode != 0 || len(calls.subcommand) != 1 || !slices.Equal(calls.subcommand[0], guideArgs) {
+		t.Errorf("exit code = %d, handler calls = %v, want 0 and one call with %v", routedCode, calls.subcommand, guideArgs)
+	}
+	if calls.tui != 0 {
+		t.Errorf("TUI started %d times, want 0", calls.tui)
+	}
+	if stderr := out.stderr.String(); unknownCode != 2 || !strings.Contains(stderr, "guide") {
+		t.Errorf("unknown command: exit code = %d, stderr = %q, want 2 and guide in the list", unknownCode, stderr)
+	}
+}
+
 func TestRefusesTUIWithoutTerminal(t *testing.T) {
 	for _, args := range [][]string{nil, {"--bell"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
@@ -420,6 +446,38 @@ func TestOverseerRefusesAnExtraWordWithoutAFocus(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "usage: cogitator overseer") {
 		t.Errorf("stderr = %q, want the usage line", stderr.String())
+	}
+}
+
+func TestOverseerPrimePrintsTheSnapshotWithoutAFocus(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{"as the session start hook runs it", []string{"prime"}},
+		{"with a word after it", []string{"prime", "--client", "/dev/ttys009"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			feed := &fakeAgentFeed{}
+			command, _, stderr := newOverseerCommand(t, feed)
+			snapshots := 0
+			command.prime = func(context.Context) int {
+				snapshots++
+
+				return 0
+			}
+
+			code := command.run(context.Background(), tt.args)
+
+			if code != 0 || snapshots != 1 || len(feed.focusCalls) != 0 {
+				t.Errorf("exit code = %d, snapshots = %d, focus calls = %+v, want 0, 1 and none", code, snapshots, feed.focusCalls)
+			}
+			if stderr.Len() != 0 {
+				t.Errorf("stderr = %q, want empty", stderr.String())
+			}
+		})
 	}
 }
 

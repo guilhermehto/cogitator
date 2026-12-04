@@ -1,0 +1,6 @@
+- `cogitator sessions search <words...>`: find the sessions that hold each word.
+- `cogitator sessions list [--live] [--since DUR] [--repo R] [--task TRACKER:ID]`: the sessions, newest first.
+- `cogitator sessions show <handle>`: one session with its full record.
+- `cogitator sessions link <handle> [--task TRACKER:ID] [--purpose TEXT]`: set what one session is for.
+- `cogitator standup [--all]`: what each agent does now.
+- `cogitator jump <handle> [--client C]`: move the user to one session.

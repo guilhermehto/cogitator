@@ -87,6 +87,7 @@ func subcommands() []subcommand {
 		{"standup", runStandupCommand},
 		{"jump", runJumpCommand},
 		{"overseer", runOverseerCommand},
+		{"guide", runGuideCommand},
 	}
 }
 
@@ -680,11 +681,18 @@ type overseerCommand struct {
 	folder func() (string, error)
 	// currentClient names the multiplexer client that runs the command.
 	currentClient func() string
-	stderr        io.Writer
+	// prime prints the snapshot of the sessions and returns the exit code.
+	prime  func(ctx context.Context) int
+	stderr io.Writer
 }
 
+// overseerPrimeWord is the word after `overseer` that prints the snapshot
+// instead of jumping to the session.
+const overseerPrimeWord = "prime"
+
 // runOverseerCommand jumps to the pinned overseer session. The running TUI
-// starts the session when it is not up.
+// starts the session when it is not up. `overseer prime` prints the snapshot
+// that the session gets at its start.
 func runOverseerCommand(args []string) {
 	command := overseerCommand{
 		feed:   agentfeed.NewClient(),
@@ -694,6 +702,7 @@ func runOverseerCommand(args []string) {
 
 			return loc.Client
 		},
+		prime:  agentcli.New(os.Stdout, os.Stderr).Prime,
 		stderr: os.Stderr,
 	}
 
@@ -702,6 +711,12 @@ func runOverseerCommand(args []string) {
 
 // run returns the process exit code: exitUnavailable when no TUI runs.
 func (c overseerCommand) run(ctx context.Context, args []string) int {
+	// The session start hook runs `overseer prime`. It takes no argument, and
+	// a word after it must not turn the hook into a failure.
+	if len(args) > 0 && args[0] == overseerPrimeWord {
+		return c.prime(ctx)
+	}
+
 	flags := flag.NewFlagSet("overseer", flag.ContinueOnError)
 	flags.SetOutput(c.stderr)
 	client := flags.String("client", "", "tmux client to jump (default: the invoking client; ignored under zellij)")
@@ -713,7 +728,7 @@ func (c overseerCommand) run(ctx context.Context, args []string) int {
 		return exitUsage
 	}
 	if flags.NArg() > 0 {
-		fmt.Fprintln(c.stderr, "usage: cogitator overseer [--client <client>]")
+		fmt.Fprintln(c.stderr, "usage: cogitator overseer [--client <client>] | cogitator overseer prime")
 		return exitUsage
 	}
 
@@ -756,6 +771,12 @@ func runStandupCommand(args []string) {
 // one JSON document. Its exit code is the class of the outcome.
 func runJumpCommand(args []string) {
 	os.Exit(agentcli.New(os.Stdout, os.Stderr).Jump(context.Background(), args))
+}
+
+// runGuideCommand prints the guide for an agent, as markdown, from this
+// binary.
+func runGuideCommand(args []string) {
+	os.Exit(agentcli.New(os.Stdout, os.Stderr).Guide(args))
 }
 
 // setupSubcommandLogger logs to the cogitator log file; a failure to open it

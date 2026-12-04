@@ -3,6 +3,8 @@ package ui
 import (
 	"context"
 	"log/slog"
+	"os"
+	"path/filepath"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/guilhermehto/cogitator/internal/config"
 	"github.com/guilhermehto/cogitator/internal/control"
 	"github.com/guilhermehto/cogitator/internal/omp"
+	"github.com/guilhermehto/cogitator/internal/overseer"
 	"github.com/guilhermehto/cogitator/internal/provider"
 	"github.com/guilhermehto/cogitator/internal/records"
 	"github.com/guilhermehto/cogitator/internal/settings"
@@ -134,6 +137,10 @@ func RunTUI(cfg *config.Config, logger *slog.Logger, version string, bellEnabled
 		}
 	}
 
+	// The overseer folder gets the files of this build and the path of this
+	// feed socket. The write stays off the UI goroutine.
+	go ensureOverseerFolder(feedSocket, logger)
+
 	m.agentPreview.theme = queryTheme(logger)
 
 	p := tea.NewProgram(m, tea.WithAltScreen())
@@ -175,4 +182,31 @@ func startControlFeed(ctx context.Context, sockPath string, sessionRecords *reco
 	}
 
 	return feedHolder, queue, stop
+}
+
+// ensureOverseerFolder writes the role, the profile and the session start
+// hook of the overseer session into its folder. A failure costs the overseer
+// its role and its snapshot, not the TUI.
+func ensureOverseerFolder(sockPath string, logger *slog.Logger) {
+	if err := writeOverseerFolder(sockPath); err != nil {
+		logger.Warn("overseer folder not written; the overseer starts with no role and no snapshot", "err", err)
+	}
+}
+
+func writeOverseerFolder(sockPath string) error {
+	dir, err := settings.OverseerDir()
+	if err != nil {
+		return err
+	}
+
+	binary, err := os.Executable()
+	if err != nil {
+		return err
+	}
+
+	feedSocket, err := filepath.Abs(sockPath)
+	if err != nil {
+		return err
+	}
+	return overseer.Ensure(dir, binary, feedSocket)
 }
