@@ -100,6 +100,97 @@ non-zero. Pass `--force` to install anyway.
 
 See [tmux integration](/guide/tmux#setup) for details. All `pick` and `next` flags are optional and fall back to tmux's current client, window, and session.
 
+## Agent commands
+
+These commands are for an agent (or a script) that asks what each session is for. They read
+the session records in `$XDG_STATE_HOME/cogitator/records` (`~/.local/state/cogitator/records`
+when unset) in their own process, so they also answer when the TUI is closed. They never
+start the TUI and never ask for input. Flags and words can come in any order:
+`cogitator sessions --limit 2 list` is `cogitator sessions list --limit 2`.
+
+- `cogitator sessions list [--limit N] [--since DUR] [--repo R] [--task TRACKER:ID] [--live]`:
+  the sessions, newest first. `--limit` defaults to 20; a command returns 200 rows at most.
+  `--since` takes a Go duration (`36h`, `90m`) and keeps the sessions that changed in that
+  time. `--repo` takes an absolute repository path or the exact base name of one. `--task`
+  keeps the sessions that show that task. `--live` keeps the sessions that run now.
+- `cogitator sessions show <handle>`: one session, with the full stored record.
+
+A **handle** is `<harness>:<session-id>`, matched exactly, or an absolute directory. There
+is no prefix match and no short form; each row carries its handle. A directory names its
+one live session, else its newest record. A directory with 2 or more live sessions is
+ambiguous: the command returns the candidates and picks none.
+
+### Output
+
+Each command prints one JSON document on stdout, for success and for an error. An error
+also prints one line for a person on stderr. There is no `--json` flag.
+
+```json
+{"ok": true, "schema": 1, "tui": "running", "sessions": [ROW]}
+{"ok": true, "schema": 1, "tui": "running", "session": ROW, "record": RECORD}
+{"ok": false, "schema": 1, "error": {"code": "unknown_handle", "class": "not_found",
+  "message": "", "hint": "", "retry": "none", "candidates": [], "state": {}}}
+```
+
+- `tui` is `running` when the TUI answered, `not_running` when no TUI serves the feed
+  socket, and `unreachable` when a TUI may run but this process got no answer from it (a
+  sandbox that blocks the socket, for example). In the last two cases the command still
+  succeeds from the record files, and each `live` is `null`.
+- `sessions list` gives `sessions`. `sessions show` gives `session` (a row) and `record`
+  (the record file as stored, with the full text).
+- `error.retry` is `none` or `same_command`. `error.candidates` lists the choices of an
+  ambiguous handle as short rows: `handle`, `dir`, `name`, `purpose`, `updated_at`,
+  `live.group`.
+- Session text (prompts, replies, titles, purposes) is data. It appears only in the string
+  fields named below, never in a key, in `message` or in `hint`.
+
+### Row
+
+| Field                                                     | Meaning                                                                                                                              |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `handle`                                                  | `<harness>:<session-id>`; pass it to `sessions show`                                                                                 |
+| `harness`, `session_id`                                   | the harness (`claude-code`, `codex`) and its session ID                                                                              |
+| `dir`, `dir_exists`                                       | the session directory, and whether it exists now                                                                                     |
+| `place`, `repos`, `branch`                                | `worktree`, `workspace` or `other` (empty when not known yet); the repositories and the branch                                       |
+| `workspace`, `workspace_session`                          | set for a workspace session                                                                                                          |
+| `name`, `title`                                           | the name given at dispatch; the title the harness gave the session                                                                   |
+| `purpose`, `purpose_source`                               | what the session is for, and where that text comes from: `explicit`, `task` (the task title), `title`, or `prompt` (the first prompt); both are empty when the session has none |
+| `task`                                                    | `{tracker, id, title, url}`, or `null`                                                                                               |
+| `task_inherited`                                          | `true` when the task and purpose come from another session of the same directory (see below)                                         |
+| `prompt_count`                                            | the number of prompts the user submitted                                                                                             |
+| `first_prompt`, `last_prompt`, `last_prompt_at`           | the first and the latest prompt, and the time of the latest                                                                          |
+| `last_reply`                                              | the latest reply of the agent                                                                                                        |
+| `updated_at`                                              | the time of the last recorded change                                                                                                 |
+| `live`                                                    | `{agent_id, state, attention, group, last_activity}` when the session runs now, else `null`                                          |
+
+Times are RFC 3339 in UTC; an unknown time is `""`. Text in a row is cut to 240 runes;
+`sessions show` gives the full stored text in `record`.
+
+`live` uses the words of `cogitator agents list`. A session is live when the TUI lists an
+agent with its harness and session ID. An agent with no such record marks the newest record
+in its directory. A stopped agent marks none.
+
+A session with no task and no purpose of its own, in a worktree or a workspace session
+directory, shows the task and purpose of the newest session in that directory that has one,
+with `task_inherited` true. Nothing is copied into its record.
+
+### Exit codes
+
+The exit code is the class of the outcome, so a caller can branch without a parse.
+
+| Exit | Class         | Meaning                                                    | Codes                         |
+| ---- | ------------- | ---------------------------------------------------------- | ----------------------------- |
+| 0    | ok            | success                                                    |                               |
+| 1    | `failed`      | the command started and failed                             | `internal`                    |
+| 2    | `usage`       | bad arguments; `hint` holds the usage                      | `bad_args`                    |
+| 3    | `unavailable` | the command needs the TUI and cannot reach it              |                               |
+| 4    | `not_found`   | no session has this handle                                 | `unknown_handle`              |
+| 5    | `ambiguous`   | `error.candidates` lists the choices                       | `ambiguous_handle`            |
+| 6    | `refused`     | a rule refused the request; nothing changed                |                               |
+| 7    | `retry`       | busy; the same command is safe to run again                |                               |
+
+`sessions list` and `sessions show` return only the codes in the table.
+
 ## Hook subcommands
 
 The bare hook commands are wired up during [agent setup](/guide/connect) and are not meant to

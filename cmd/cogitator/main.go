@@ -17,6 +17,7 @@ import (
 
 	"github.com/charmbracelet/x/term"
 
+	"github.com/guilhermehto/cogitator/internal/agentcli"
 	"github.com/guilhermehto/cogitator/internal/agentfeed"
 	"github.com/guilhermehto/cogitator/internal/claudecode"
 	"github.com/guilhermehto/cogitator/internal/codex"
@@ -80,6 +81,7 @@ func subcommands() []subcommand {
 		{"claude-hook", func(args []string) { installOrForwardHook(args, runClaudeHookInstall, claudecode.SendHook) }},
 		{"codex-hook", func(args []string) { installOrForwardHook(args, runCodexHookInstall, codex.SendHook) }},
 		{"omp-hook", func(args []string) { installOrForwardHook(args, runOmpHookInstall, omp.SendHook) }},
+		{"sessions", runSessionsCommand},
 	}
 }
 
@@ -654,6 +656,12 @@ func exitOnAgentsError(err error) {
 
 	fmt.Fprintln(os.Stderr, err)
 	os.Exit(1)
+}
+
+// runSessionsCommand answers from the session records with one JSON document.
+// Its exit code is the class of the outcome.
+func runSessionsCommand(args []string) {
+	os.Exit(agentcli.New(os.Stdout, os.Stderr).Sessions(context.Background(), args))
 }
 
 // setupSubcommandLogger logs to the cogitator log file; a failure to open it
