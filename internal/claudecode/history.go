@@ -3,8 +3,6 @@ package claudecode
 import (
 	"encoding/json"
 	"fmt"
-	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -15,37 +13,8 @@ import (
 	"github.com/guilhermehto/cogitator/internal/records"
 )
 
-const (
-	maxHistoryTextRunes = 2000
-	recentPromptCount   = 5
-)
-
-// Reasons why a transcript has the class "excluded".
-const (
-	ExcludedSubagent = "subagent"
-	ExcludedHeadless = "headless"
-)
-
 // The client writes this text as a user line when the user stops a turn.
 const interruptedPrefix = "[Request interrupted by user"
-
-// HistoryReport is a History with the facts of the read that
-// provider.History has no field for.
-type HistoryReport struct {
-	History provider.History
-
-	// ExcludedReason is ExcludedSubagent or ExcludedHeadless when
-	// History.Class is "excluded". It is empty for the other classes.
-	ExcludedReason string
-
-	// BadLines counts the lines that are not a JSON object: malformed, empty,
-	// or above the 1 MiB line cap.
-	BadLines int
-
-	// UnknownLines counts the JSON lines of a type that the reader does not
-	// use.
-	UnknownLines int
-}
 
 // ReadHistory reads what a session transcript says about its session: the
 // same data that the hooks give while the session runs.
@@ -59,25 +28,10 @@ func ReadHistory(path string) (provider.History, error) {
 
 // ReadHistoryReport is ReadHistory plus the exclusion reason and the counts
 // of the lines that the read skipped.
-func ReadHistoryReport(path string) (HistoryReport, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return HistoryReport{}, fmt.Errorf("claude code: read transcript: %w", err)
-	}
-	defer file.Close()
-
+func ReadHistoryReport(path string) (provider.HistoryReport, error) {
 	var scan historyScan
-	lines := newLineReader(file)
-
-	for {
-		line, err := lines.readLine()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return HistoryReport{}, fmt.Errorf("claude code: read transcript: %w", err)
-		}
-		scan.readLine(line)
+	if err := provider.ReadHistoryLines(path, scan.readLine); err != nil {
+		return provider.HistoryReport{}, fmt.Errorf("claude code: read transcript: %w", err)
 	}
 
 	return scan.report(path), nil
@@ -108,7 +62,7 @@ type historyScan struct {
 
 	aiTitle     string
 	customTitle string
-	prompts     promptWindow
+	prompts     provider.PromptWindow
 	lastReply   provider.Turn
 
 	startedAt time.Time
@@ -195,7 +149,7 @@ func (s *historyScan) readUserLine(line historyLine, at time.Time) {
 	if prompt == "" {
 		return
 	}
-	s.prompts.add(historyTurn(prompt, at))
+	s.prompts.Add(provider.CutTurn(prompt, at))
 }
 
 func (s *historyScan) readAssistantLine(line historyLine, at time.Time) {
@@ -207,7 +161,7 @@ func (s *historyScan) readAssistantLine(line historyLine, at time.Time) {
 	if reply == "" {
 		return
 	}
-	s.lastReply = historyTurn(reply, at)
+	s.lastReply = provider.CutTurn(reply, at)
 }
 
 // isOutsideConversation reports whether line is a sidechain line in the
@@ -217,14 +171,14 @@ func (s *historyScan) isOutsideConversation(line historyLine) bool {
 	return line.IsSidechain && !s.isSubagent
 }
 
-func (s *historyScan) report(path string) HistoryReport {
+func (s *historyScan) report(path string) provider.HistoryReport {
 	source := s.entrypoint
 	if s.isSubagent {
 		source = records.SourceSubagent
 	}
 	class := records.Classify(harness.KindClaudeCode, source, path)
 
-	return HistoryReport{
+	return provider.HistoryReport{
 		History: provider.History{
 			Harness:        string(harness.KindClaudeCode),
 			SessionID:      strings.TrimSuffix(filepath.Base(path), ".jsonl"),
@@ -232,8 +186,8 @@ func (s *historyScan) report(path string) HistoryReport {
 			TranscriptPath: path,
 			Class:          string(class),
 			Title:          s.title(),
-			Prompts:        s.prompts.turns,
-			PromptCount:    s.prompts.count,
+			Prompts:        s.prompts.Turns(),
+			PromptCount:    s.prompts.Count(),
 			LastReply:      s.lastReply,
 			StartedAt:      s.startedAt,
 			UpdatedAt:      s.updatedAt,
@@ -252,8 +206,8 @@ func (s *historyScan) title() string {
 		return truncateTitle(s.customTitle)
 	case s.aiTitle != "":
 		return truncateTitle(s.aiTitle)
-	case s.prompts.count > 0:
-		return truncateTitle(s.prompts.turns[0].Text)
+	case s.prompts.Count() > 0:
+		return truncateTitle(s.prompts.Turns()[0].Text)
 	default:
 		return ""
 	}
@@ -264,9 +218,9 @@ func excludedReason(class records.Class, source string) string {
 		return ""
 	}
 	if source == records.SourceSubagent {
-		return ExcludedSubagent
+		return provider.ExcludedSubagent
 	}
-	return ExcludedHeadless
+	return provider.ExcludedHeadless
 }
 
 // submittedPrompt returns the prompt that the user submitted with a user
@@ -320,37 +274,4 @@ func isHarnessText(text string) bool {
 	return strings.HasPrefix(text, "<") ||
 		strings.HasPrefix(text, "Human: ") ||
 		strings.HasPrefix(text, interruptedPrefix)
-}
-
-// promptWindow keeps the first prompt and the last recentPromptCount
-// prompts, oldest first, each prompt one time.
-type promptWindow struct {
-	turns []provider.Turn
-	count int
-}
-
-func (w *promptWindow) add(turn provider.Turn) {
-	w.count++
-
-	if len(w.turns) > recentPromptCount {
-		oldestRecent := 1
-		w.turns = append(w.turns[:oldestRecent], w.turns[oldestRecent+1:]...)
-	}
-	w.turns = append(w.turns, turn)
-}
-
-// historyTurn returns a turn with text cut to maxHistoryTextRunes runes.
-func historyTurn(text string, at time.Time) provider.Turn {
-	turn := provider.Turn{At: at, Text: text}
-
-	runes := 0
-	for offset := range text {
-		if runes == maxHistoryTextRunes {
-			turn.Text = text[:offset]
-			turn.Truncated = true
-			break
-		}
-		runes++
-	}
-	return turn
 }

@@ -14,7 +14,6 @@ import (
 	"github.com/guilhermehto/cogitator/internal/harness"
 	"github.com/guilhermehto/cogitator/internal/hookipc"
 	"github.com/guilhermehto/cogitator/internal/provider"
-	"github.com/guilhermehto/cogitator/internal/records"
 	"github.com/guilhermehto/cogitator/internal/sessioncache"
 )
 
@@ -343,8 +342,7 @@ func turnEvent(ev HookEvent, at time.Time) (provider.TurnEvent, bool) {
 const maxSessionMetaBytes = 1 << 20
 
 // rolloutSource returns the class marker of the session whose rollout is at
-// path: payload.source of line 1 ("cli", "exec"), or records.SourceSubagent
-// when that value is an object. It returns "" when the file has no such
+// path: the metaSource of line 1. It returns "" when the file has no such
 // value. The hook payload and the hook environment have no class marker, and
 // the rollout exists at session_start. See testdata/hooks/README.md.
 func rolloutSource(path string) string {
@@ -369,16 +367,7 @@ func rolloutSource(path string) string {
 		return ""
 	}
 
-	var name string
-	if err := json.Unmarshal(firstLine.Payload.Source, &name); err == nil {
-		return name
-	}
-
-	var spawn map[string]json.RawMessage
-	if err := json.Unmarshal(firstLine.Payload.Source, &spawn); err == nil && spawn != nil {
-		return records.SourceSubagent
-	}
-	return ""
+	return metaSource(firstLine.Payload.Source)
 }
 
 // sessionIDForCWD returns the session ID whose Dir matches cwd, or "" if none.

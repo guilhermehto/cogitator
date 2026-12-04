@@ -1,12 +1,9 @@
 package codex
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
-	"os"
 	"strings"
 	"time"
 
@@ -15,38 +12,6 @@ import (
 	"github.com/guilhermehto/cogitator/internal/provider"
 	"github.com/guilhermehto/cogitator/internal/records"
 )
-
-const (
-	maxHistoryTextRunes = 2000
-	recentPromptCount   = 5
-
-	historyReadBuffer   = 64 * 1024
-	maxHistoryLineBytes = 1024 * 1024
-)
-
-// Reasons why a rollout has the class "excluded".
-const (
-	ExcludedSubagent = "subagent"
-	ExcludedHeadless = "headless"
-)
-
-// HistoryReport is a History with the facts of the read that
-// provider.History has no field for.
-type HistoryReport struct {
-	History provider.History
-
-	// ExcludedReason is ExcludedSubagent or ExcludedHeadless when
-	// History.Class is "excluded". It is empty for the other classes.
-	ExcludedReason string
-
-	// BadLines counts the lines that are not a JSON object of the expected
-	// shape: malformed, empty, or above the 1 MiB line cap.
-	BadLines int
-
-	// UnknownLines counts the JSON lines of a type that the reader does not
-	// use.
-	UnknownLines int
-}
 
 // ReadHistory reads what a rollout file says about its session: the same
 // data that the hooks give while the session runs.
@@ -67,54 +32,13 @@ func ReadHistory(path string) (provider.History, error) {
 
 // ReadHistoryReport is ReadHistory plus the exclusion reason and the counts
 // of the lines that the read skipped.
-func ReadHistoryReport(path string) (HistoryReport, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return HistoryReport{}, fmt.Errorf("codex: read rollout: %w", err)
-	}
-	defer file.Close()
-
+func ReadHistoryReport(path string) (provider.HistoryReport, error) {
 	var scan historyScan
-	reader := bufio.NewReaderSize(file, historyReadBuffer)
-
-	for {
-		line, err := readHistoryLine(reader)
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return HistoryReport{}, fmt.Errorf("codex: read rollout: %w", err)
-		}
-		scan.readLine(line)
+	if err := provider.ReadHistoryLines(path, scan.readLine); err != nil {
+		return provider.HistoryReport{}, fmt.Errorf("codex: read rollout: %w", err)
 	}
 
 	return scan.report(path), nil
-}
-
-// readHistoryLine returns the next line of a rollout. A line above
-// maxHistoryLineBytes comes back empty: the caller counts it as a bad line
-// and the read continues. bufio.Scanner stops at such a line.
-func readHistoryLine(reader *bufio.Reader) ([]byte, error) {
-	var line []byte
-	oversized := false
-
-	for {
-		fragment, isPrefix, err := reader.ReadLine()
-		if err != nil {
-			return nil, err
-		}
-
-		oversized = oversized || len(line)+len(fragment) > maxHistoryLineBytes
-		if oversized {
-			line = nil
-		} else {
-			line = append(line, fragment...)
-		}
-
-		if !isPrefix {
-			return line, nil
-		}
-	}
 }
 
 // historyMeta is the payload of a session_meta line.
@@ -149,7 +73,7 @@ type historyScan struct {
 	dir       string
 	source    string
 
-	prompts   promptWindow
+	prompts   provider.PromptWindow
 	lastReply provider.Turn
 
 	startedAt time.Time
@@ -288,7 +212,7 @@ func (s *historyScan) addPrompt(text string, at time.Time) {
 	if prompt == "" || isHarnessText(prompt) {
 		return
 	}
-	s.prompts.add(historyTurn(prompt, at))
+	s.prompts.Add(provider.CutTurn(prompt, at))
 }
 
 func (s *historyScan) setReply(text string, at time.Time) {
@@ -296,13 +220,13 @@ func (s *historyScan) setReply(text string, at time.Time) {
 	if reply == "" {
 		return
 	}
-	s.lastReply = historyTurn(reply, at)
+	s.lastReply = provider.CutTurn(reply, at)
 }
 
-func (s *historyScan) report(path string) HistoryReport {
+func (s *historyScan) report(path string) provider.HistoryReport {
 	class := records.Classify(harness.KindCodex, s.source, path)
 
-	return HistoryReport{
+	return provider.HistoryReport{
 		History: provider.History{
 			Harness:        string(harness.KindCodex),
 			SessionID:      s.sessionID,
@@ -310,8 +234,8 @@ func (s *historyScan) report(path string) HistoryReport {
 			TranscriptPath: path,
 			Class:          string(class),
 			Title:          s.title(),
-			Prompts:        s.prompts.turns,
-			PromptCount:    s.prompts.count,
+			Prompts:        s.prompts.Turns(),
+			PromptCount:    s.prompts.Count(),
 			LastReply:      s.lastReply,
 			StartedAt:      s.startedAt,
 			UpdatedAt:      s.updatedAt,
@@ -324,10 +248,10 @@ func (s *historyScan) report(path string) HistoryReport {
 
 // title is the first prompt, as in the session list.
 func (s *historyScan) title() string {
-	if s.prompts.count == 0 {
+	if s.prompts.Count() == 0 {
 		return ""
 	}
-	return truncateTitle(s.prompts.turns[0].Text)
+	return truncateTitle(s.prompts.Turns()[0].Text)
 }
 
 func excludedReason(class records.Class, source string) string {
@@ -335,46 +259,13 @@ func excludedReason(class records.Class, source string) string {
 		return ""
 	}
 	if source == records.SourceSubagent {
-		return ExcludedSubagent
+		return provider.ExcludedSubagent
 	}
-	return ExcludedHeadless
+	return provider.ExcludedHeadless
 }
 
 // isHarnessText is the rule of the record store for hook prompts: the user
 // did not type a prompt that starts with "<" or "Human: ".
 func isHarnessText(text string) bool {
 	return strings.HasPrefix(text, "<") || strings.HasPrefix(text, "Human: ")
-}
-
-// promptWindow keeps the first prompt and the last recentPromptCount
-// prompts, oldest first, each prompt one time.
-type promptWindow struct {
-	turns []provider.Turn
-	count int
-}
-
-func (w *promptWindow) add(turn provider.Turn) {
-	w.count++
-
-	if len(w.turns) > recentPromptCount {
-		oldestRecent := 1
-		w.turns = append(w.turns[:oldestRecent], w.turns[oldestRecent+1:]...)
-	}
-	w.turns = append(w.turns, turn)
-}
-
-// historyTurn returns a turn with text cut to maxHistoryTextRunes runes.
-func historyTurn(text string, at time.Time) provider.Turn {
-	turn := provider.Turn{At: at, Text: text}
-
-	runes := 0
-	for offset := range text {
-		if runes == maxHistoryTextRunes {
-			turn.Text = text[:offset]
-			turn.Truncated = true
-			break
-		}
-		runes++
-	}
-	return turn
 }

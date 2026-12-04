@@ -118,12 +118,12 @@ func TestReadHistory_ExcludesSessionsThatNoUserDrives(t *testing.T) {
 		{
 			name:       "headless run",
 			path:       historyFixture("headless", "00000000-0000-4000-8000-000000000002.jsonl"),
-			wantReason: claudecode.ExcludedHeadless,
+			wantReason: provider.ExcludedHeadless,
 		},
 		{
 			name:       "subagent",
 			path:       historyFixture("subagent", "agent-a000000000000001.jsonl"),
-			wantReason: claudecode.ExcludedSubagent,
+			wantReason: provider.ExcludedSubagent,
 		},
 	}
 
