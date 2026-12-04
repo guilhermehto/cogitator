@@ -654,6 +654,7 @@ func (d *dispatcher) recordSession(request dispatchRequest, launched launch.Resu
 		Harness:   request.plan.Harness,
 		SessionID: launched.SessionID,
 		Dir:       launched.Dir,
+		Place:     request.plan.Place,
 		Name:      request.plan.Name,
 		Launch:    launchData,
 	}

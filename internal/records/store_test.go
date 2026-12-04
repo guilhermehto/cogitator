@@ -1035,6 +1035,81 @@ func TestStore_FillPlacesDoesNotWriteARecordThatGetsNoNewPlace(t *testing.T) {
 	}
 }
 
+func mustPutLaunch(t *testing.T, store *records.Store, update records.LaunchUpdate) {
+	t.Helper()
+
+	if _, err := store.PutLaunch(context.Background(), update); err != nil {
+		t.Fatalf("PutLaunch(%s): %v", update.SessionID, err)
+	}
+}
+
+func TestStore_PutLaunchStoresThePlaceOfTheDispatch(t *testing.T) {
+	placeOfResolver := records.Place{Kind: records.PlaceOther}
+	tests := []struct {
+		name string
+		// reportsFirst is true when the session sends a turn event before the
+		// dispatch stores its launch.
+		reportsFirst bool
+	}{
+		{name: "a session with no record"},
+		{name: "a session whose record has the place of the resolver", reportsFirst: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := sessionDir(t)
+			holder := &placeHolder{places: map[string]records.Place{dir: placeOfResolver}}
+			store, recordsDir := startStore(t, records.Options{Places: holder})
+			if tc.reportsFirst {
+				store.Turn(claudeTurn("abc", dir, provider.TurnStart, "", sessionStart))
+			}
+
+			mustPutLaunch(t, store, records.LaunchUpdate{Harness: harness.KindClaudeCode, SessionID: "abc", Dir: dir, Place: worktreePlace})
+
+			for name, reader := range map[string]records.Reader{"store": store, "disk": records.Open(recordsDir)} {
+				if place := mustGet(t, reader, harness.KindClaudeCode, "abc").Place; !reflect.DeepEqual(place, worktreePlace) {
+					t.Errorf("%s: place = %+v, want that of the launch %+v", name, place, worktreePlace)
+				}
+			}
+		})
+	}
+}
+
+func TestStore_PutLaunchWithNoPlaceKeepsTheStoredPlace(t *testing.T) {
+	store, recordsDir := startStore(t, records.Options{})
+	dir := sessionDir(t)
+	launch := records.Launch{Key: "task:beads:lzu.44", At: sessionStart, PromptBytes: 12, Delivery: records.DeliveryUnconfirmed}
+	mustPutLaunch(t, store, records.LaunchUpdate{Harness: harness.KindClaudeCode, SessionID: "abc", Dir: dir, Place: worktreePlace, Launch: launch})
+
+	delivered := launch
+	delivered.Delivery = records.DeliveryDelivered
+	delivered.DeliveryAt = sessionStart.Add(time.Minute)
+	mustPutLaunch(t, store, records.LaunchUpdate{Harness: harness.KindClaudeCode, SessionID: "abc", Dir: dir, Launch: delivered})
+
+	updated := mustGet(t, records.Open(recordsDir), harness.KindClaudeCode, "abc")
+	if !reflect.DeepEqual(updated.Place, worktreePlace) || updated.Launch != delivered {
+		t.Errorf("place = %+v, launch = %+v; want the place %+v kept and the launch %+v", updated.Place, updated.Launch, worktreePlace, delivered)
+	}
+}
+
+func TestStore_PutPendingCutsThePurposeAt300Runes(t *testing.T) {
+	store, recordsDir := startStore(t, records.Options{})
+	launch := codexLaunch("launch-1", sessionDir(t), sessionStart)
+	launch.Purpose = strings.Repeat("é", 400)
+
+	mustPutPending(t, store, launch)
+
+	for name, reader := range map[string]records.Reader{"store": store, "disk": records.Open(recordsDir)} {
+		waiting, err := reader.Pending()
+		if err != nil || len(waiting) != 1 {
+			t.Fatalf("%s: pending launches = %d, err = %v, want one", name, len(waiting), err)
+		}
+		if purpose := waiting[0].Purpose; purpose != strings.Repeat("é", 300) {
+			t.Errorf("%s: purpose has %d runes, want the first 300 of the 400", name, utf8.RuneCountInString(purpose))
+		}
+	}
+}
+
 func TestStore_ContinuesARecordAfterARestart(t *testing.T) {
 	recordsDir := records.Dir(t.TempDir())
 	dir := sessionDir(t)

@@ -73,6 +73,8 @@ type LaunchUpdate struct {
 	SessionID string
 	// Dir is necessary only when the session has no record yet.
 	Dir string
+	// Place replaces the stored place when it has a kind.
+	Place Place
 	// Name replaces the stored name when it is not empty.
 	Name   string
 	Launch Launch
@@ -194,8 +196,8 @@ func (s *Store) Link(ctx context.Context, key Key, update LinkUpdate) (Record, e
 	return linked, err
 }
 
-// PutLaunch stores the dispatch data of a session: name, origin dispatch and
-// launch. It creates the record when the session has none.
+// PutLaunch stores the dispatch data of a session: place, name, origin
+// dispatch and launch. It creates the record when the session has none.
 func (s *Store) PutLaunch(ctx context.Context, update LaunchUpdate) (Record, error) {
 	var launched Record
 	err := s.do(ctx, func() error {
@@ -397,6 +399,9 @@ func (s *Store) applyLaunch(update LaunchUpdate) (Record, error) {
 		rec = newRecord(key, dir, OriginDispatch)
 	}
 
+	if update.Place.Kind != "" {
+		rec.Place = update.Place
+	}
 	if update.Name != "" {
 		rec.Name = update.Name
 	}
@@ -420,6 +425,7 @@ func (s *Store) applyPending(launch Pending) error {
 
 	launch.Schema = schemaVersion
 	launch.Dir = dir
+	launch.Purpose, _ = cutRunes(launch.Purpose, maxPurposeRunes)
 	launch.Launch = launchInUTC(launch.Launch)
 	if launch.Launch.At.IsZero() {
 		launch.Launch.At = s.now().UTC()

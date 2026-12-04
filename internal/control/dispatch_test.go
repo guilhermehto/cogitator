@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/guilhermehto/cogitator/internal/agentfeed"
 	"github.com/guilhermehto/cogitator/internal/config"
@@ -21,6 +22,7 @@ import (
 	"github.com/guilhermehto/cogitator/internal/harness"
 	"github.com/guilhermehto/cogitator/internal/launch"
 	"github.com/guilhermehto/cogitator/internal/mux"
+	"github.com/guilhermehto/cogitator/internal/provider"
 	"github.com/guilhermehto/cogitator/internal/records"
 	"github.com/guilhermehto/cogitator/internal/settings"
 	"github.com/guilhermehto/cogitator/internal/workspace"
@@ -676,6 +678,111 @@ func TestDispatch_KeepsAPendingLaunchForAHarnessThatTellsItsSessionIDLater(t *te
 	}
 	if recs, _ := app.files.All(); len(recs) != 0 {
 		t.Errorf("records = %+v, want none before the session reports", recs)
+	}
+}
+
+func TestDispatch_CutsThePurposeOfAPendingLaunchAt300Runes(t *testing.T) {
+	app := startDispatchTUI(t, newPlaceSite(t))
+	request := tokenDispatch(app.site)
+	request.Harness = string(harness.KindCodex)
+	request.Purpose = strings.Repeat("é", 400)
+
+	app.mustDispatch(t, request)
+
+	launches, err := app.files.Pending()
+	if err != nil || len(launches) != 1 {
+		t.Fatalf("pending launches = %+v, err = %v, want one", launches, err)
+	}
+	if purpose := launches[0].Purpose; purpose != strings.Repeat("é", 300) {
+		t.Errorf("purpose of the pending launch has %d runes, want the first 300 of the 400", utf8.RuneCountInString(purpose))
+	}
+}
+
+func TestDispatch_StoresThePlaceOfThePlanInTheRecordOfTheSession(t *testing.T) {
+	site := newPlaceSite(t)
+
+	cases := []struct {
+		name    string
+		request control.DispatchArgs
+		want    records.Place
+	}{
+		{
+			name:    "a worktree",
+			request: control.DispatchArgs{Name: "PAY-12", Repos: []string{site.web}, Branch: "feat/pay-12"},
+			want:    records.Place{Kind: records.PlaceWorktree, Repos: []string{site.web}, Branch: "feat/pay-12"},
+		},
+		{
+			name:    "a workspace session",
+			request: control.DispatchArgs{Name: "PAY-12", Workspace: "shop"},
+			want: records.Place{
+				Kind:             records.PlaceWorkspace,
+				Repos:            []string{site.web, site.docs},
+				Branch:           "pay-12",
+				Workspace:        "shop",
+				WorkspaceSession: "PAY-12",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// The record store of this TUI has no place resolver.
+			app := startDispatchTUI(t, site, withWorkspaces(workspaceOf("shop", site.web, site.docs)))
+
+			receipt := app.mustDispatch(t, tc.request)
+
+			rec, exists, err := app.files.Get(harness.KindClaudeCode, receipt.SessionID)
+			if err != nil || !exists {
+				t.Fatalf("record file of the session: exists = %v, err = %v", exists, err)
+			}
+			if !reflect.DeepEqual(rec.Place, tc.want) {
+				t.Errorf("place of the record = %+v, want that of the plan %+v", rec.Place, tc.want)
+			}
+		})
+	}
+}
+
+func TestDispatch_KeepsThePlaceOfTheRecordWhenTheFirstPromptIsDelivered(t *testing.T) {
+	app := startDispatchTUI(t, newPlaceSite(t), withHooks())
+	dir := filepath.Join(app.site.worktreeRoot, "web-PAY-12")
+	app.mux.onOpen = func(window openedWindow) {
+		app.turns.Turn(app.turnOf(harness.KindClaudeCode, sessionIDOf(window), dir, provider.TurnPrompt))
+	}
+
+	receipt := app.startDispatch(t, tokenDispatch(app.site))()
+
+	rec, exists, err := app.files.Get(harness.KindClaudeCode, receipt.SessionID)
+	if err != nil || !exists {
+		t.Fatalf("record file of the session: exists = %v, err = %v", exists, err)
+	}
+	wantPlace := records.Place{Kind: records.PlaceWorktree, Repos: []string{app.site.web}, Branch: "PAY-12"}
+	if rec.Launch.Delivery != records.DeliveryDelivered || !reflect.DeepEqual(rec.Place, wantPlace) {
+		t.Errorf("delivery = %q, place = %+v; want a delivered prompt and the place %+v", rec.Launch.Delivery, rec.Place, wantPlace)
+	}
+}
+
+func TestDispatch_ReturnsTheSessionOfAPendingLaunchThatNoSessionCanClaim(t *testing.T) {
+	app := startDispatchTUI(t, newPlaceSite(t))
+	wantDir := filepath.Join(app.site.worktreeRoot, "web-PAY-12")
+	request := control.DispatchArgs{Name: "PAY-12", Repos: []string{app.site.web}, Harness: string(harness.KindOmp), Task: tokenTask}
+
+	first := app.mustDispatch(t, request)
+
+	if first.Outcome != control.OutcomeCreated || first.Harness != harness.KindOmp || first.Handle != wantDir {
+		t.Errorf("first receipt = %s, want a created omp session with the directory as its handle", encodeReceipt(t, first))
+	}
+	launches, err := app.files.Pending()
+	if err != nil || len(launches) != 1 || launches[0].Harness != harness.KindOmp || launches[0].Dir != wantDir || launches[0].Task != tokenTask {
+		t.Fatalf("pending launches = %+v, err = %v, want one of omp in %s with the task", launches, err, wantDir)
+	}
+
+	again := app.mustDispatch(t, request)
+
+	if again.Outcome != control.OutcomeExisting || again.ExistingReason != control.ReasonSameTask || again.Handle != wantDir {
+		t.Errorf("receipt = %s, want the existing session in %s for the same task", encodeReceipt(t, again), wantDir)
+	}
+	if adds, windows := app.git.added(), app.mux.opened(); len(adds) != 1 || len(windows) != 1 {
+		t.Errorf("worktree adds = %v, windows = %d, want those of the first dispatch only", adds, len(windows))
 	}
 }
 
