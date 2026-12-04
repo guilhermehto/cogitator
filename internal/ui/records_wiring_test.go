@@ -213,7 +213,7 @@ func startRecordsFixture(t *testing.T) recordsFixture {
 	}
 
 	source := &fakeTurnSource{}
-	recordTurnsOf(source, store)
+	recordTurnsOf(source, turnTeeOf(store))
 	if source.sink == nil {
 		t.Fatal("recordTurnsOf did not give the provider a turn sink")
 	}
@@ -350,7 +350,7 @@ func sessionDirInOverseer(_ *testing.T, fixture recordsFixture) string {
 func TestRecordTurnsOfLeavesProviderAloneWhenNoStoreRuns(t *testing.T) {
 	source := &fakeTurnSource{}
 
-	recordTurnsOf(source, nil)
+	recordTurnsOf(source, turnTeeOf(nil))
 
 	if source.sink != nil {
 		t.Errorf("provider got sink %v, want none: a nil store must not become a sink", source.sink)

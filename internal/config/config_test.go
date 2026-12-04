@@ -208,4 +208,7 @@ func TestDefault_DispatchLimits(t *testing.T) {
 	if cfg.DispatchRecordTimeout <= 0 {
 		t.Errorf("DispatchRecordTimeout = %v, want a time above zero", cfg.DispatchRecordTimeout)
 	}
+	if cfg.DispatchDeliveryWait != 45*time.Second {
+		t.Errorf("DispatchDeliveryWait = %v, want 45 seconds", cfg.DispatchDeliveryWait)
+	}
 }

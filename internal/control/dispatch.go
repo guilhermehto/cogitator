@@ -104,10 +104,14 @@ type Receipt struct {
 
 // Delivery tells whether the first prompt reached the session.
 type Delivery struct {
-	State          records.Delivery `json:"state"`
-	Reason         string           `json:"reason"`
-	SessionStarted bool             `json:"session_started"`
-	WaitedMS       int64            `json:"waited_ms"`
+	State records.Delivery `json:"state"`
+	// Reason is UnconfirmedTimeout or UnconfirmedHooksNotInstalled for the
+	// state unconfirmed of a new session.
+	Reason string `json:"reason"`
+	// SessionStarted is true when the session reported in the delivery wait.
+	SessionStarted bool `json:"session_started"`
+	// WaitedMS is how long the dispatch waited for the prompt to arrive.
+	WaitedMS int64 `json:"waited_ms"`
 }
 
 // FailedState is the state of the error of a dispatch that failed part way:
@@ -149,10 +153,19 @@ type DispatchOptions struct {
 	Upserts chan<- settings.RosterEntry
 	// Republish makes the TUI build its rows again.
 	Republish func()
+	// Turns is the tee that the hook providers send their turn events to. A
+	// dispatch learns from it that its first prompt arrived. With no tee,
+	// each dispatch fails.
+	Turns *TurnTee
+	// HooksMissing reports that a harness has no cogitator hooks, so its
+	// sessions send no turn event. It defaults to a check of the hook files
+	// in the harness homes of Limits.
+	HooksMissing func(kind harness.Kind) bool
 	// Limits holds the Dispatch values. Nil gives config.Default().
 	Limits *config.Config
-	// Now defaults to time.Now.
+	// Now defaults to time.Now, and After to time.After.
 	Now    func() time.Time
+	After  func(wait time.Duration) <-chan time.Time
 	Logger *slog.Logger
 }
 
@@ -178,8 +191,14 @@ func (o DispatchOptions) withDefaults() DispatchOptions {
 	if o.Limits == nil {
 		o.Limits = config.Default()
 	}
+	if o.HooksMissing == nil {
+		o.HooksMissing = hooksMissingIn(o.Limits)
+	}
 	if o.Now == nil {
 		o.Now = time.Now
+	}
+	if o.After == nil {
+		o.After = time.After
 	}
 	if o.Logger == nil {
 		o.Logger = slog.Default()
@@ -361,7 +380,8 @@ func (d *dispatcher) receiptOf(ctx context.Context, request dispatchRequest) (Re
 }
 
 func (d *dispatcher) refuseWithoutSeams() *agentfeed.OpError {
-	if d.records == nil || d.writer == nil || d.seams.Launches == nil {
+	// A TUI with no record store has no tee either.
+	if d.records == nil || d.writer == nil || d.seams.Launches == nil || d.seams.Turns == nil {
 		return noRecords()
 	}
 	if d.seams.Backend == nil || !d.seams.Backend.Available() {
@@ -504,9 +524,10 @@ func (d *dispatcher) existingReceipt(request dispatchRequest, existing Existing)
 	return receipt.withPlace(existing.Place)
 }
 
-// create makes the directory of request, launches the harness in it and
-// stores the launch data. It rolls nothing back: the error of a failure
-// after the directory exists tells so in its state.
+// create makes the directory of request, launches the harness in it, stores
+// the launch data and waits for the first prompt to arrive. It rolls nothing
+// back: the error of a failure after the directory exists tells so in its
+// state.
 func (d *dispatcher) create(request dispatchRequest) (Receipt, *agentfeed.OpError) {
 	if failed := d.refuseTakenBranch(request.plan); failed != nil {
 		return Receipt{}, failed
@@ -518,6 +539,9 @@ func (d *dispatcher) create(request dispatchRequest) (Receipt, *agentfeed.OpErro
 		return Receipt{}, failed
 	}
 
+	watch := d.watchDelivery(request)
+	defer watch.stop()
+
 	launched, failed := d.createAndLaunch(request)
 	if failed == nil && pendingID == "" {
 		failed = d.recordSession(request, launched, launchData)
@@ -527,23 +551,34 @@ func (d *dispatcher) create(request dispatchRequest) (Receipt, *agentfeed.OpErro
 		return Receipt{}, failed
 	}
 
+	session := launchedSession{
+		harness:    request.plan.Harness,
+		dir:        launched.Dir,
+		launchedAt: launchData.At,
+		sessionID:  launched.SessionID,
+	}
+	delivery, session := d.confirmDelivery(watch, session)
+	if delivery.State == records.DeliveryDelivered {
+		d.recordDelivery(request, session, launchData)
+	}
+
 	receipt := request.receipt(OutcomeCreated)
 	receipt.Dir = launched.Dir
-	receipt.SessionID = launched.SessionID
-	receipt.Handle = handleOf(request.plan.Harness, launched)
+	receipt.SessionID = session.sessionID
+	receipt.Handle = handleOf(session)
 	receipt.Window = true
 	receipt.FocusMoved = launched.FocusMoved
-	receipt.Delivery.State = launchData.Delivery
+	receipt.Delivery = delivery
 	return receipt, nil
 }
 
 // handleOf returns the handle of the launched session. A session with no ID
 // yet has its directory as the handle.
-func handleOf(kind harness.Kind, launched launch.Result) string {
-	if launched.SessionID == "" {
-		return launched.Dir
+func handleOf(session launchedSession) string {
+	if session.sessionID == "" {
+		return session.dir
 	}
-	return records.Key{Harness: kind, SessionID: launched.SessionID}.String()
+	return records.Key{Harness: session.harness, SessionID: session.sessionID}.String()
 }
 
 // refuseTakenBranch refuses a branch that git has in a repository of plan.

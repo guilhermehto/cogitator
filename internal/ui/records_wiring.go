@@ -10,6 +10,7 @@ import (
 	"github.com/guilhermehto/cogitator/internal/claudecode"
 	"github.com/guilhermehto/cogitator/internal/codex"
 	"github.com/guilhermehto/cogitator/internal/config"
+	"github.com/guilhermehto/cogitator/internal/control"
 	"github.com/guilhermehto/cogitator/internal/provider"
 	"github.com/guilhermehto/cogitator/internal/records"
 	"github.com/guilhermehto/cogitator/internal/settings"
@@ -226,14 +227,25 @@ func startRecords(ctx context.Context, logger *slog.Logger) (*records.Store, *pl
 	return store, places
 }
 
-// recordTurnsOf makes source send its turn events to store. Call it before
-// the provider starts: a hook frame that comes earlier sends no event.
-func recordTurnsOf(source turnSource, store *records.Store) {
+// turnTeeOf returns the turn sink of the hook providers: it passes each turn
+// event to store, and to the dispatches that wait for their first prompt. A
+// TUI with no records has no tee.
+func turnTeeOf(store *records.Store) *control.TurnTee {
 	if store == nil {
+		return nil
+	}
+
+	return control.NewTurnTee(store)
+}
+
+// recordTurnsOf makes source send its turn events to turns. Call it before
+// the provider starts: a hook frame that comes earlier sends no event.
+func recordTurnsOf(source turnSource, turns *control.TurnTee) {
+	if turns == nil {
 		return
 	}
 
-	source.SetTurnSink(store)
+	source.SetTurnSink(turns)
 }
 
 // placesWait is how long the catch-up waits for the first places. After it,

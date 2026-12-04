@@ -104,6 +104,10 @@ type Config struct {
 	// DispatchRecordTimeout is how long a dispatch waits for the writer of
 	// the session records.
 	DispatchRecordTimeout time.Duration
+
+	// DispatchDeliveryWait is how long a dispatch waits for the session to
+	// report that it took the first prompt.
+	DispatchDeliveryWait time.Duration
 }
 
 // codexHomeDirExists reports whether the resolved Codex home directory exists
@@ -199,5 +203,6 @@ func Default() *Config {
 		DispatchJobRetention:  10 * time.Minute,
 		DispatchLaunchCheck:   5 * time.Second,
 		DispatchRecordTimeout: 10 * time.Second,
+		DispatchDeliveryWait:  45 * time.Second,
 	}
 }

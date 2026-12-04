@@ -88,7 +88,10 @@ type fakeMux struct {
 	hidesWindows bool
 	// ignoresCommands leaves the command of each window unrun.
 	ignoresCommands bool
-	windows         []openedWindow
+	// onOpen runs after a window opened: the session of the window can report
+	// from then on.
+	onOpen  func(window openedWindow)
+	windows []openedWindow
 	// prompts holds the first prompt that each launch wrapper took.
 	prompts []string
 	selects int
@@ -110,6 +113,14 @@ func (m *fakeMux) EnsureWindowBackground(dir, name string, argv []string, _ mux.
 func (m *fakeMux) open(window openedWindow) (mux.Target, error) {
 	m.events.add("window")
 
+	target, err := m.addWindow(window)
+	if err == nil && m.onOpen != nil {
+		m.onOpen(window)
+	}
+	return target, err
+}
+
+func (m *fakeMux) addWindow(window openedWindow) (mux.Target, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -248,19 +259,28 @@ func (fakeWorkspaces) AttachRepo(string, string) error {
 	return errors.New("a dispatch attaches no repository")
 }
 
-// dispatchTUI is a control service with fake seams for the multiplexer, git
-// and the workspaces, on the record store of a TUI.
+// dispatchTUI is a control service with fake seams for the multiplexer, git,
+// the workspaces, the harness hooks and the clock, on the record store of a
+// TUI.
 type dispatchTUI struct {
 	service *control.Service
 	files   records.Reader
 	site    placeSite
 
-	mux       *fakeMux
-	git       *fakeGit
-	events    *eventLog
-	upserts   chan settings.RosterEntry
-	log       *lockedBuffer
-	gitBranch map[string]bool
+	mux    *fakeMux
+	git    *fakeGit
+	events *eventLog
+	clock  *fakeClock
+	// turns is the tee that a hook provider sends its turn events to, and
+	// sink counts the events that the tee passes on to the record store.
+	turns   *control.TurnTee
+	sink    *countingSink
+	upserts chan settings.RosterEntry
+	log     *lockedBuffer
+	// hooksInstalled is false unless a test installs the hooks, so a dispatch
+	// with a prompt waits for no turn event.
+	hooksInstalled bool
+	gitBranch      map[string]bool
 
 	mu          sync.Mutex
 	republishes int
@@ -283,7 +303,8 @@ func withLaunchCheck(timeout time.Duration) dispatchSetup {
 }
 
 // startDispatchTUI starts a service whose config is that of site. The clock
-// of the service and of its record store stays at now.
+// of the service and of its record store starts at now, and only a test
+// moves it.
 func startDispatchTUI(t *testing.T, site placeSite, setups ...dispatchSetup) *dispatchTUI {
 	t.Helper()
 
@@ -291,11 +312,12 @@ func startDispatchTUI(t *testing.T, site placeSite, setups ...dispatchSetup) *di
 		site:      site,
 		git:       &fakeGit{},
 		events:    &eventLog{},
+		clock:     newFakeClock(now),
 		upserts:   make(chan settings.RosterEntry, 16),
 		log:       &lockedBuffer{},
 		gitBranch: map[string]bool{},
 	}
-	clock := func() time.Time { return now }
+	clock := app.clock.Now
 	app.mux = &fakeMux{events: app.events}
 	logger := slog.New(slog.NewTextHandler(app.log, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
@@ -310,6 +332,9 @@ func startDispatchTUI(t *testing.T, site placeSite, setups ...dispatchSetup) *di
 	if err := store.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
+
+	app.sink = &countingSink{next: store}
+	app.turns = control.NewTurnTee(app.sink)
 
 	limits := *config.Default()
 	opts := control.DispatchOptions{
@@ -332,9 +357,12 @@ func startDispatchTUI(t *testing.T, site placeSite, setups ...dispatchSetup) *di
 
 			app.republishes++
 		},
-		Limits: &limits,
-		Now:    clock,
-		Logger: logger,
+		Turns:        app.turns,
+		HooksMissing: func(harness.Kind) bool { return !app.hooksInstalled },
+		Limits:       &limits,
+		Now:          clock,
+		After:        app.clock.After,
+		Logger:       logger,
 	}
 	for _, setup := range setups {
 		setup(app, &opts)
@@ -369,12 +397,25 @@ func (app *dispatchTUI) assemble(workspaceName, sessionName, harnessKind string)
 func (app *dispatchTUI) dispatch(t *testing.T, ctx context.Context, args control.DispatchArgs) (control.Receipt, *agentfeed.OpError) {
 	t.Helper()
 
+	result, failed := app.service.Call(ctx, control.OpDispatch, encodeArgs(t, args), "")
+	return receiptOf(t, result, failed)
+}
+
+func encodeArgs(t *testing.T, args control.DispatchArgs) json.RawMessage {
+	t.Helper()
+
 	encoded, err := json.Marshal(args)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return encoded
+}
 
-	result, failed := app.service.Call(ctx, control.OpDispatch, encoded, "")
+// receiptOf returns the receipt in the answer of the operation dispatch, or
+// its error.
+func receiptOf(t *testing.T, result any, failed *agentfeed.OpError) (control.Receipt, *agentfeed.OpError) {
+	t.Helper()
+
 	if failed != nil {
 		return control.Receipt{}, failed
 	}
@@ -490,7 +531,7 @@ func TestDispatch_CreatesAWorktreeSessionInTheBackgroundWithItsRecord(t *testing
 		Name:      "PAY-12",
 		Task:      &tokenTask,
 		Window:    true,
-		Delivery:  control.Delivery{State: records.DeliveryUnconfirmed},
+		Delivery:  control.Delivery{State: records.DeliveryUnconfirmed, Reason: control.UnconfirmedHooksNotInstalled},
 	}
 	if receipt.SessionID == "" || !reflect.DeepEqual(receipt, want) {
 		t.Errorf("receipt = %s\nwant      %s", encodeReceipt(t, receipt), encodeReceipt(t, want))

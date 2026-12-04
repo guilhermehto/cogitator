@@ -59,9 +59,12 @@ func RunTUI(cfg *config.Config, logger *slog.Logger, version string, bellEnabled
 	}
 
 	// This process is the single writer of the session records. The writer
-	// stops with ctx. The hook providers get it before mgr.Start, because a
-	// hook frame that comes before the sink is set sends no turn event.
+	// stops with ctx. The hook providers send their turn events to it through
+	// a tee, which a dispatch also reads. They get the tee before mgr.Start,
+	// because a hook frame that comes before the sink is set sends no turn
+	// event.
 	sessionRecords, places := startRecords(ctx, logger)
+	turns := turnTeeOf(sessionRecords)
 
 	// Boot providers through the generic manager. The opencode provider owns
 	// its own mDNS discovery loop (discovery.Browse) and feeds the supervisor
@@ -72,12 +75,12 @@ func RunTUI(cfg *config.Config, logger *slog.Logger, version string, bellEnabled
 	mgr.Register(ocProvider)
 	if cfg.CodexEnabled {
 		codexProvider := codex.NewProvider(cfg.CodexHome, cfg.CodexPollInterval, cfg.CodexRecencyWindow, logger)
-		recordTurnsOf(codexProvider, sessionRecords)
+		recordTurnsOf(codexProvider, turns)
 		mgr.Register(codexProvider)
 	}
 	if cfg.ClaudeCodeEnabled {
 		claudeProvider := claudecode.NewProvider(cfg.ClaudeCodeHome, cfg.ClaudeCodePollInterval, cfg.ClaudeCodeRecencyWindow, logger)
-		recordTurnsOf(claudeProvider, sessionRecords)
+		recordTurnsOf(claudeProvider, turns)
 		mgr.Register(claudeProvider)
 	}
 	if cfg.OmpEnabled {
@@ -125,7 +128,8 @@ func RunTUI(cfg *config.Config, logger *slog.Logger, version string, bellEnabled
 	m.selfPaneID = m.mux.SelfPaneID()
 	feedSocket := agentfeed.SocketPath()
 	// A dispatch creates and launches as a key of the TUI does, so it gets the
-	// seams of the model, the roster recorder and the snapshot publisher.
+	// seams of the model, the roster recorder and the snapshot publisher. The
+	// tee tells it that the first prompt arrived.
 	dispatch := control.DispatchOptions{
 		Backend:    m.mux,
 		Git:        m.gitOp,
@@ -133,6 +137,7 @@ func RunTUI(cfg *config.Config, logger *slog.Logger, version string, bellEnabled
 		Workspaces: wsStore,
 		Upserts:    rec.Upserts,
 		Republish:  store.Republish,
+		Turns:      turns,
 		Limits:     cfg,
 		Logger:     logger,
 	}
