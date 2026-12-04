@@ -10,8 +10,10 @@ import (
 	"github.com/guilhermehto/cogitator/internal/claudecode"
 	"github.com/guilhermehto/cogitator/internal/codex"
 	"github.com/guilhermehto/cogitator/internal/config"
+	"github.com/guilhermehto/cogitator/internal/control"
 	"github.com/guilhermehto/cogitator/internal/omp"
 	"github.com/guilhermehto/cogitator/internal/provider"
+	"github.com/guilhermehto/cogitator/internal/records"
 	"github.com/guilhermehto/cogitator/internal/settings"
 	"github.com/guilhermehto/cogitator/internal/singleinstance"
 	"github.com/guilhermehto/cogitator/internal/state"
@@ -119,7 +121,7 @@ func RunTUI(cfg *config.Config, logger *slog.Logger, version string, bellEnabled
 	m.places = places
 	m.selfPaneID = m.mux.SelfPaneID()
 	feedSocket := agentfeed.SocketPath()
-	feedHolder, feedActions, stopFeed := startAgentFeed(ctx, feedSocket, logger)
+	feedHolder, feedActions, stopFeed := startControlFeed(ctx, feedSocket, sessionRecords, logger)
 	defer stopFeed()
 	if feedHolder != nil {
 		m.attachFeed(feedHolder, feedActions, m.mux.ListPanes)
@@ -147,4 +149,30 @@ func RunTUI(cfg *config.Config, logger *slog.Logger, version string, bellEnabled
 	}
 
 	return err
+}
+
+// startControlFeed is startAgentFeed for the TUI that runs: its feed also
+// answers the write operations, on the session records in sessionRecords. A
+// nil sessionRecords gives operations that report that the TUI has no
+// records.
+func startControlFeed(ctx context.Context, sockPath string, sessionRecords *records.Store, logger *slog.Logger) (holder *agentfeed.Holder, actions <-chan agentfeed.Action, cleanup func()) {
+	queue := make(chan agentfeed.Action, feedActionQueueSize)
+	feedHolder := &agentfeed.Holder{}
+
+	// A nil *records.Store in an interface field is not a nil interface, so
+	// the store goes into the options only when there is one.
+	ops := control.Options{Live: feedHolder.LiveSessions}
+	if sessionRecords != nil {
+		ops.Writer = sessionRecords
+		ops.Records = sessionRecords
+	}
+
+	stop, err := agentfeed.ServeWith(ctx, sockPath, feedHolder, queue, control.New(ops), logger)
+	if err != nil {
+		logger.Warn("agent feed unavailable; pick/next/status will not work", "err", err)
+
+		return nil, nil, func() {}
+	}
+
+	return feedHolder, queue, stop
 }

@@ -2,21 +2,20 @@ package agentcli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"time"
 
 	"github.com/guilhermehto/cogitator/internal/agentfeed"
 	"github.com/guilhermehto/cogitator/internal/agents"
-	"github.com/guilhermehto/cogitator/internal/harness"
 	"github.com/guilhermehto/cogitator/internal/records"
 )
 
 const (
 	sessionsUsage = "usage: cogitator sessions list [--limit N] [--since DUR] [--repo R] [--task TRACKER:ID] [--live]" +
 		" | cogitator sessions search <words...> [--limit N]" +
-		" | cogitator sessions show <handle>"
+		" | cogitator sessions show <handle>" +
+		" | cogitator sessions link <handle> [--task TRACKER:ID] [--task-title T] [--task-url U] [--purpose TEXT] [--clear-task]"
 
 	handleHint = "a handle is <harness>:<session-id> or an absolute directory; `cogitator sessions list` gives the handle of each session"
 
@@ -40,6 +39,7 @@ func (c CLI) Sessions(ctx context.Context, args []string) int {
 		{name: "list", bind: c.bindList},
 		{name: "search", bind: c.bindSearch},
 		{name: "show", bind: c.bindShow},
+		{name: "link", bind: c.bindLink},
 	}
 
 	reply, failed := runVerb(ctx, verbs, sessionsUsage, args)
@@ -165,9 +165,7 @@ func (c CLI) loadSource(ctx context.Context) (recordSource, *failure) {
 		source.list = nil
 	}
 
-	if source.live, err = liveSessions(source.list); err != nil {
-		return recordSource{}, fail(codeInternal, "cannot read the agent list of the TUI")
-	}
+	source.live = agentfeed.LiveSessions(source.list)
 	if source.sessions, err = records.LoadSessions(reader, source.live); err != nil {
 		return recordSource{}, fail(codeInternal, "cannot read the session records: "+err.Error())
 	}
@@ -188,51 +186,4 @@ func (c CLI) stateOfSilentFeed(ctx context.Context) agentfeed.DialState {
 		return agentfeed.NotRunning
 	}
 	return agentfeed.Unreachable
-}
-
-// liveSessions returns the agents that run now. A stopped agent is a place
-// with no session, so it is left out.
-func liveSessions(list []agents.Agent) ([]records.LiveSession, error) {
-	exported, err := exportedAgents(list)
-	if err != nil {
-		return nil, err
-	}
-
-	var live []records.LiveSession
-	for i, agent := range list {
-		if agent.Group == agents.GroupStopped {
-			continue
-		}
-
-		live = append(live, records.LiveSession{
-			Harness:   harness.Kind(agent.Provider),
-			SessionID: agent.SessionID,
-			Dir:       agent.Dir,
-			Live: records.Live{
-				AgentID:      exported[i].ID,
-				State:        exported[i].State,
-				Attention:    exported[i].Attention,
-				Group:        exported[i].Group,
-				LastActivity: exported[i].LastActivity,
-			},
-		})
-	}
-	return live, nil
-}
-
-// exportedAgents returns list in the words of `cogitator agents list`, one
-// for each agent in the same order, so a row and that command name a state,
-// an attention and a group in the same way. agentfeed gives those words only
-// as JSON.
-func exportedAgents(list []agents.Agent) ([]agentfeed.ExportAgent, error) {
-	encoded, err := agentfeed.ExportJSON(list, "")
-	if err != nil {
-		return nil, err
-	}
-
-	var exported agentfeed.ExportList
-	if err := json.Unmarshal(encoded, &exported); err != nil {
-		return nil, err
-	}
-	return exported.Agents, nil
 }

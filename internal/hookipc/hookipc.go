@@ -250,6 +250,12 @@ func serveRPCConn(conn net.Conn, handler func(req []byte) []byte, logger *slog.L
 // Call sends req as one frame to the RPC listener at sockPath and returns the
 // reply frame. A dial failure wraps ErrListenerUnavailable.
 func Call(ctx context.Context, sockPath string, req []byte) ([]byte, error) {
+	return CallWithTimeout(ctx, sockPath, req, readTimeout)
+}
+
+// CallWithTimeout is Call for a request whose reply can take longer than a
+// plain Call waits: it waits replyTimeout for the reply frame.
+func CallWithTimeout(ctx context.Context, sockPath string, req []byte, replyTimeout time.Duration) ([]byte, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
 
@@ -267,7 +273,7 @@ func Call(ctx context.Context, sockPath string, req []byte) ([]byte, error) {
 		return nil, fmt.Errorf("hookipc: write frame: %w", err)
 	}
 
-	if err := conn.SetReadDeadline(time.Now().Add(readTimeout)); err != nil {
+	if err := conn.SetReadDeadline(time.Now().Add(replyTimeout)); err != nil {
 		return nil, fmt.Errorf("hookipc: set read deadline: %w", err)
 	}
 	reply, err := ReadFrame(conn)

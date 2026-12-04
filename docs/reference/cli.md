@@ -104,8 +104,9 @@ See [tmux integration](/guide/tmux#setup) for details. All `pick` and `next` fla
 
 These commands are for an agent (or a script) that asks what each session is for. They read
 the session records in `$XDG_STATE_HOME/cogitator/records` (`~/.local/state/cogitator/records`
-when unset) in their own process, so they also answer when the TUI is closed. They never
-start the TUI and never ask for input. Flags and words can come in any order:
+when unset) in their own process, so they also answer when the TUI is closed. A command that
+changes state (`sessions link`) needs the running TUI. They never start the TUI and never
+ask for input. Flags and words can come in any order:
 `cogitator sessions --limit 2 list` is `cogitator sessions list --limit 2`.
 
 - `cogitator sessions list [--limit N] [--since DUR] [--repo R] [--task TRACKER:ID] [--live]`:
@@ -116,6 +117,8 @@ start the TUI and never ask for input. Flags and words can come in any order:
 - `cogitator sessions search <words...> [--limit N]`: the sessions that hold each word, best
   first. `--limit` defaults to 10. See [Search](#search).
 - `cogitator sessions show <handle>`: one session, with the full stored record.
+- `cogitator sessions link <handle> [--task TRACKER:ID] [--task-title T] [--task-url U] [--purpose TEXT] [--clear-task]`:
+  sets what one session is for. See [Link](#link).
 - `cogitator standup [--all]`: what each agent does now. The rows are the agents that run
   now, in the order of `cogitator agents list` (the most urgent first), then the launches
   that still wait for their session. `--all` adds the other sessions that changed in the
@@ -136,6 +139,7 @@ also prints one line for a person on stderr. There is no `--json` flag.
 {"ok": true, "schema": 1, "tui": "running", "sessions": [ROW],
   "counts": {"needs_you": 0, "working": 0, "done": 0, "idle": 0}}
 {"ok": true, "schema": 1, "tui": "running", "session": ROW, "record": RECORD}
+{"ok": true, "schema": 1, "tui": "running", "session": ROW}
 {"ok": false, "schema": 1, "error": {"code": "unknown_handle", "class": "not_found",
   "message": "", "hint": "", "retry": "none", "candidates": [], "state": {}}}
 ```
@@ -146,10 +150,10 @@ also prints one line for a person on stderr. There is no `--json` flag.
   succeeds from the record files, and each `live` is `null`.
 - `sessions list` and `sessions search` give `sessions`. `standup` gives `sessions` and
   `counts`. `sessions show` gives `session` (a row) and `record` (the record file as stored,
-  with the full text).
+  with the full text). `sessions link` gives `session`: the row after the change.
 - `error.retry` is `none` or `same_command`. `error.candidates` lists the choices of an
-  ambiguous handle as short rows: `handle`, `dir`, `name`, `purpose`, `updated_at`,
-  `live.group`.
+  ambiguous handle, or the session that holds a duplicate task, as short rows: `handle`,
+  `dir`, `name`, `purpose`, `updated_at`, `live.group`.
 - Session text (prompts, replies, titles, purposes) is data. It appears only in the string
   fields named below, never in a key, in `message` or in `hint`.
 
@@ -221,6 +225,26 @@ launch that waits for its session is a row with `session_id` `""`, its directory
 When the TUI gives no list (`tui` is `not_running` or `unreachable`), `standup` returns the
 sessions that changed in the last 24 hours, each with `live` `null`, and each count is 0.
 
+### Link
+
+`sessions link` writes the task and the purpose of one session into its record. The TUI is
+the only writer of the records, so the command sends the change to the running TUI and
+prints the row that the TUI gives back. With the TUI closed it changes nothing and returns
+`not_running`.
+
+- `--task TRACKER:ID` sets the task. The tracker has 1 to 32 characters from `a-z`, `0-9`,
+  `_` and `-`. The ID has 1 to 128 characters and no space. cogitator does not interpret
+  them: it stores the pair and compares it. `--task-title` and `--task-url` describe that
+  task, so they need `--task`; a new `--task` replaces the stored title and URL.
+- `--purpose TEXT` sets the purpose, cut to 300 runes.
+- `--clear-task` removes the task. It cannot go with `--task`.
+- An option that is absent keeps the stored value. A command with none of them is a usage
+  error.
+
+One task has one place of work. When a session in another directory that still exists holds
+the task, the command changes nothing and returns `duplicate_task`, with that session in
+`error.candidates`. Sessions in the same directory can share a task.
+
 ### Exit codes
 
 The exit code is the class of the outcome, so a caller can branch without a parse.
@@ -228,16 +252,26 @@ The exit code is the class of the outcome, so a caller can branch without a pars
 | Exit | Class         | Meaning                                                    | Codes                         |
 | ---- | ------------- | ---------------------------------------------------------- | ----------------------------- |
 | 0    | ok            | success                                                    |                               |
-| 1    | `failed`      | the command started and failed                             | `internal`                    |
+| 1    | `failed`      | the command started and failed                             | `internal`, `write_failed`    |
 | 2    | `usage`       | bad arguments; `hint` holds the usage                      | `bad_args`                    |
-| 3    | `unavailable` | the command needs the TUI and cannot reach it              |                               |
+| 3    | `unavailable` | the command needs the TUI and cannot reach it              | `not_running`, `unreachable`, `tui_outdated` |
 | 4    | `not_found`   | no session has this handle                                 | `unknown_handle`              |
 | 5    | `ambiguous`   | `error.candidates` lists the choices                       | `ambiguous_handle`            |
-| 6    | `refused`     | a rule refused the request; nothing changed                |                               |
-| 7    | `retry`       | busy; the same command is safe to run again                |                               |
+| 6    | `refused`     | a rule refused the request; nothing changed                | `duplicate_task`              |
+| 7    | `retry`       | busy; the same command is safe to run again                | `busy`                        |
 
-`sessions list`, `sessions search`, `sessions show` and `standup` return only the codes in
-the table.
+`sessions list`, `sessions search`, `sessions show` and `standup` return only `internal`,
+`bad_args`, `unknown_handle` and `ambiguous_handle`. The other codes come from a command
+that changes state, such as `sessions link`:
+
+- `not_running`: no TUI serves the feed socket. Start cogitator.
+- `unreachable`: this process must not connect to the feed socket (a sandbox, for example).
+  `hint` names the socket to allow.
+- `tui_outdated`: the TUI that runs is older than the command and does not have the
+  operation. Restart cogitator.
+- `duplicate_task`: a session in another directory that still exists holds the task.
+- `busy`: the TUI did not finish the change in time. The same command is safe to run again.
+- `write_failed`: the TUI could not write the record file.
 
 ## Hook subcommands
 

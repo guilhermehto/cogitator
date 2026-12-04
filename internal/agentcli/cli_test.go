@@ -44,6 +44,24 @@ func (f fakeFeed) Probe(context.Context) agentfeed.DialState {
 	return f.state
 }
 
+const fakeSocketPath = "/run/user/501/cogitator-feed.sock"
+
+func (f fakeFeed) SocketPath() string {
+	return fakeSocketPath
+}
+
+// Do runs no operation: a write command against a TUI uses a feed that a
+// control service answers (see runLink).
+func (f fakeFeed) Do(context.Context, string, json.RawMessage, time.Duration) (json.RawMessage, error) {
+	switch f.state {
+	case agentfeed.NotRunning:
+		return nil, agentfeed.ErrNotRunning
+	case agentfeed.Unreachable:
+		return nil, agentfeed.ErrUnreachable
+	}
+	return nil, errors.New("fakeFeed runs no operation")
+}
+
 // outcome is what one command line gave back.
 type outcome struct {
 	exitCode int

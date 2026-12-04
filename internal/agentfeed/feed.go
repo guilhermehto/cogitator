@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"github.com/guilhermehto/cogitator/internal/agents"
+	"github.com/guilhermehto/cogitator/internal/harness"
 	"github.com/guilhermehto/cogitator/internal/hookipc"
+	"github.com/guilhermehto/cogitator/internal/records"
 )
 
 const (
@@ -65,12 +67,19 @@ type request struct {
 	Op      string `json:"op"`
 	ID      string `json:"id,omitempty"`
 	Client  string `json:"client,omitempty"`
+	// Args and WaitMS are for the write operations (see Ops).
+	Args   json.RawMessage `json:"args,omitempty"`
+	WaitMS int64           `json:"wait_ms,omitempty"`
 }
 
 type response struct {
 	Version int            `json:"version"`
 	Agents  []agents.Agent `json:"agents,omitempty"`
-	Error   string         `json:"error,omitempty"`
+	// Result and Err are the outcome of a write operation. Error holds the
+	// message of Err too, for a client that knows only Error.
+	Result json.RawMessage `json:"result,omitempty"`
+	Err    *OpError        `json:"err,omitempty"`
+	Error  string          `json:"error,omitempty"`
 }
 
 // SocketPath returns the feed socket path, owner-only once bound.
@@ -99,6 +108,38 @@ func (h *Holder) snapshot() []agents.Agent {
 	return h.agents
 }
 
+// LiveSessions returns the agents of the latest list that run now.
+func (h *Holder) LiveSessions() []records.LiveSession {
+	return LiveSessions(h.snapshot())
+}
+
+// LiveSessions returns the agents of list that run now, in the same order and
+// in the words of `cogitator agents list`. A stopped agent is a place with no
+// session, so it is left out.
+func LiveSessions(list []agents.Agent) []records.LiveSession {
+	var live []records.LiveSession
+	for _, agent := range list {
+		if agent.Group == agents.GroupStopped {
+			continue
+		}
+
+		exported := exportAgent(agent)
+		live = append(live, records.LiveSession{
+			Harness:   harness.Kind(agent.Provider),
+			SessionID: agent.SessionID,
+			Dir:       agent.Dir,
+			Live: records.Live{
+				AgentID:      exported.ID,
+				State:        exported.State,
+				Attention:    exported.Attention,
+				Group:        exported.Group,
+				LastActivity: exported.LastActivity,
+			},
+		})
+	}
+	return live
+}
+
 func (h *Holder) has(id string) bool {
 	for _, a := range h.snapshot() {
 		if a.ID == id {
@@ -113,14 +154,22 @@ func (h *Holder) has(id string) bool {
 // returned cleanup runs. list is answered from holder directly; focus and seen
 // are validated, then enqueued on actions without blocking.
 func Serve(ctx context.Context, sockPath string, holder *Holder, actions chan<- Action, logger *slog.Logger) (cleanup func(), err error) {
+	return ServeWith(ctx, sockPath, holder, actions, nil, logger)
+}
+
+// ServeWith is Serve with the write operations of ops: a request whose op is
+// not list, focus or seen goes to ops.Call. The call runs on the goroutine of
+// its connection, so it can wait for its result. A nil ops answers such a
+// request as Serve does: unknown op.
+func ServeWith(ctx context.Context, sockPath string, holder *Holder, actions chan<- Action, ops Ops, logger *slog.Logger) (cleanup func(), err error) {
 	handler := func(raw []byte) []byte {
-		return encode(handle(raw, holder, actions))
+		return encode(handle(ctx, raw, holder, actions, ops))
 	}
 
 	return hookipc.ListenRPC(ctx, sockPath, handler, logger)
 }
 
-func handle(raw []byte, holder *Holder, actions chan<- Action) response {
+func handle(ctx context.Context, raw []byte, holder *Holder, actions chan<- Action, ops Ops) response {
 	var req request
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return failure("malformed request")
@@ -137,9 +186,12 @@ func handle(raw []byte, holder *Holder, actions chan<- Action) response {
 		return enqueue(ActionFocus, req, holder, actions)
 	case opSeen:
 		return enqueue(ActionSeen, req, holder, actions)
-	default:
-		return failure("unknown op " + req.Op)
 	}
+
+	if ops == nil {
+		return failure(unknownOpPrefix + req.Op)
+	}
+	return callOp(ctx, ops, req)
 }
 
 func enqueue(kind ActionKind, req request, holder *Holder, actions chan<- Action) response {
@@ -208,31 +260,43 @@ func (c Client) Seen(ctx context.Context, id string) error {
 }
 
 func (c Client) call(ctx context.Context, req request) (response, error) {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+
+	resp, err := c.exchange(ctx, req, hookipc.Call)
+	if errors.Is(err, hookipc.ErrListenerUnavailable) {
+		return response{}, ErrNotRunning
+	}
+	if err != nil {
+		return response{}, err
+	}
+
+	if resp.Error != "" {
+		return response{}, remoteError(resp.Error)
+	}
+
+	return resp, nil
+}
+
+// sendFunc sends one request frame to the socket and returns the reply frame.
+type sendFunc func(ctx context.Context, sockPath string, payload []byte) ([]byte, error)
+
+// exchange sends req with send and returns the reply as the TUI wrote it.
+func (c Client) exchange(ctx context.Context, req request, send sendFunc) (response, error) {
 	req.Version = protocolVersion
 	payload, err := json.Marshal(req)
 	if err != nil {
 		return response{}, fmt.Errorf("agentfeed: encode request: %w", err)
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
-
-	raw, err := hookipc.Call(ctx, c.sockPath, payload)
+	raw, err := send(ctx, c.sockPath, payload)
 	if err != nil {
-		if errors.Is(err, hookipc.ErrListenerUnavailable) {
-			return response{}, ErrNotRunning
-		}
-
 		return response{}, fmt.Errorf("agentfeed: %w", err)
 	}
 
 	var resp response
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return response{}, fmt.Errorf("agentfeed: decode response: %w", err)
-	}
-
-	if resp.Error != "" {
-		return response{}, remoteError(resp.Error)
 	}
 
 	return resp, nil
