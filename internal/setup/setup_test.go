@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/guilhermehto/cogitator/internal/installkit"
+	"github.com/guilhermehto/cogitator/internal/overseer"
 )
 
 const testBinary = "/opt/bin/cogitator"
@@ -325,5 +326,88 @@ func TestRunShortensHomeOnlyAtThePathStart(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("plan lacks %q:\n%s", want, out.String())
 		}
+	}
+}
+
+func TestRunWritesTheSkillIntoTheClaudeHomeWhenAccepted(t *testing.T) {
+	cases := map[string]struct {
+		mode      Mode
+		stdin     string
+		wantSkill bool
+	}{
+		"interactive yes":       {mode: Interactive, stdin: "y\n", wantSkill: true},
+		"--yes without prompts": {mode: Yes, wantSkill: true},
+		"interactive no":        {mode: Interactive, stdin: "n\n"},
+		"dry run":               {mode: DryRun},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			claudeHome := t.TempDir()
+			var installOut bytes.Buffer
+
+			out, err := run([]Group{SkillGroup(claudeHome, &installOut)}, tc.mode, tc.stdin)
+			if err != nil {
+				t.Fatalf("Run: %v\n%s", err, out)
+			}
+
+			if !strings.Contains(out, "Claude Code skill") || !strings.Contains(out, "install") {
+				t.Errorf("plan lacks the skill row:\n%s", out)
+			}
+
+			skill, err := os.ReadFile(skillFile(claudeHome))
+			if !tc.wantSkill {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("skill file written without consent (read err %v)", err)
+				}
+				return
+			}
+			if err != nil || string(skill) != overseer.SkillStub() {
+				t.Fatalf("skill file = %q (%v), want the output of `cogitator guide --skill`", skill, err)
+			}
+			if !strings.Contains(installOut.String(), "Claude Code skill: installed "+skillFile(claudeHome)) {
+				t.Errorf("install output = %q, want the written path", installOut.String())
+			}
+		})
+	}
+}
+
+func TestRunLeavesACurrentSkillAndUpdatesAnOlderOne(t *testing.T) {
+	claudeHome := t.TempDir()
+	group := SkillGroup(claudeHome, &bytes.Buffer{})
+	if _, err := run([]Group{group}, Yes, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := run([]Group{group}, Yes, "")
+	if err != nil || !strings.Contains(out, "everything is already set up") {
+		t.Fatalf("second run = %v, want nothing to do:\n%s", err, out)
+	}
+
+	if err := os.WriteFile(skillFile(claudeHome), []byte("an older skill\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err = run([]Group{group}, Yes, "")
+	if err != nil || !strings.Contains(out, "update: differs from the skill of this build") {
+		t.Fatalf("run over an older skill = %v, want an update row:\n%s", err, out)
+	}
+	if skill, err := os.ReadFile(skillFile(claudeHome)); err != nil || string(skill) != overseer.SkillStub() {
+		t.Fatalf("skill file = %q (%v), want the skill of this build", skill, err)
+	}
+}
+
+func TestRunWritesNoSkillWithoutAClaudeHome(t *testing.T) {
+	claudeHome := filepath.Join(t.TempDir(), "no-claude")
+
+	out, err := run([]Group{SkillGroup(claudeHome, &bytes.Buffer{})}, Yes, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(out, "Claude Code not found") || !strings.Contains(out, "everything is already set up") {
+		t.Errorf("plan does not skip the skill:\n%s", out)
+	}
+	if _, err := os.Stat(claudeHome); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Claude home was created (stat err %v)", err)
 	}
 }

@@ -29,9 +29,10 @@ import (
 )
 
 const (
-	DefaultNextKey    = "Space"
-	DefaultPickKey    = "a"
-	DefaultSidebarKey = "g"
+	DefaultNextKey     = "Space"
+	DefaultPickKey     = "a"
+	DefaultOverseerKey = "O"
+	DefaultSidebarKey  = "g"
 
 	sidebarWidth = 42
 	focusPipe    = "cogitator_focus"
@@ -72,7 +73,7 @@ const (
 )
 
 var (
-	foreignRunAction    = regexp.MustCompile(`\bRun\s+` + cogitatorStringPattern + `\s+"(?:pick|next|agents)"`)
+	foreignRunAction    = regexp.MustCompile(`\bRun\s+` + cogitatorStringPattern + `\s+"(?:pick|next|agents|overseer)"`)
 	foreignPluginAction = regexp.MustCompile(`\b(?:MessagePlugin|LaunchOrFocusPlugin|LaunchPlugin)\s+` + cogitatorWasmPattern)
 	cogitatorWasm       = regexp.MustCompile(cogitatorWasmPattern)
 	ownedNextRun        = regexp.MustCompile(`\bRun\s+(` + kdlStringPattern + `)\s+"next"`)
@@ -95,13 +96,14 @@ var (
 )
 
 type bindSpec struct {
-	binary     string
-	nextKey    string
-	pickKey    string
-	plugin     string
-	sidebarKey string
-	layoutPath string
-	mode       bindMode
+	binary      string
+	nextKey     string
+	pickKey     string
+	overseerKey string
+	plugin      string
+	sidebarKey  string
+	layoutPath  string
+	mode        bindMode
 }
 
 // keyChoice is a key the user left at its default, with the flag that
@@ -116,15 +118,16 @@ type keyChoice struct {
 // is a wasm path to dock as-is; without it, Bundled is written to
 // cogitator's data directory and that copy is docked.
 type Options struct {
-	NextKey    string
-	PickKey    string
-	Plugin     string
-	Bundled    *BundledPlugin
-	SidebarKey string
-	ConfigPath string
-	Binary     string
-	DryRun     bool
-	Force      bool
+	NextKey     string
+	PickKey     string
+	OverseerKey string
+	Plugin      string
+	Bundled     *BundledPlugin
+	SidebarKey  string
+	ConfigPath  string
+	Binary      string
+	DryRun      bool
+	Force       bool
 }
 
 // BundledPlugin is the plugin wasm embedded in the cogitator binary.
@@ -224,7 +227,7 @@ func (i Installer) load(opts Options) (target, error) {
 	}
 	t.unowned = t.recovered.masked(t.existing)
 
-	t.spec = bindSpec{binary: binary, nextKey: t.opts.NextKey, pickKey: t.opts.PickKey, plugin: plugin, sidebarKey: t.opts.SidebarKey}
+	t.spec = bindSpec{binary: binary, nextKey: t.opts.NextKey, pickKey: t.opts.PickKey, overseerKey: t.opts.OverseerKey, plugin: plugin, sidebarKey: t.opts.SidebarKey}
 	if plugin != "" {
 		t.spec.layoutPath = layoutPath
 	}
@@ -383,6 +386,8 @@ func (i Installer) WithManagedKeys(opts Options) (Options, error) {
 			fillKey(&opts.NextKey, key)
 		case strings.Contains(bind, `"pick" {`):
 			fillKey(&opts.PickKey, key)
+		case strings.Contains(bind, `"overseer" {`):
+			fillKey(&opts.OverseerKey, key)
 		case strings.Contains(bind, "MessagePlugin"):
 			fillKey(&opts.SidebarKey, key)
 		}
@@ -534,7 +539,7 @@ func installSummary(confPath string, hadBlock bool, spec bindSpec) string {
 		verb = "updated"
 	}
 
-	summary := fmt.Sprintf("%s cogitator keybinds in %s (mode: %s → returns to %s; next %s, pick %s", verb, confPath, spec.mode.name, spec.mode.returnTo, spec.nextKey, spec.pickKey)
+	summary := fmt.Sprintf("%s cogitator keybinds in %s (mode: %s → returns to %s; next %s, pick %s, overseer %s", verb, confPath, spec.mode.name, spec.mode.returnTo, spec.nextKey, spec.pickKey, spec.overseerKey)
 	if spec.plugin == "" {
 		return summary + ")"
 	}
@@ -761,8 +766,11 @@ func normalizeKeys(opts *Options) error {
 	if opts.PickKey == "" {
 		opts.PickKey = DefaultPickKey
 	}
+	if opts.OverseerKey == "" {
+		opts.OverseerKey = DefaultOverseerKey
+	}
 
-	keys := []string{opts.NextKey, opts.PickKey}
+	keys := []string{opts.NextKey, opts.PickKey, opts.OverseerKey}
 	if opts.hasPlugin() {
 		if opts.SidebarKey == "" {
 			opts.SidebarKey = DefaultSidebarKey
@@ -776,8 +784,22 @@ func normalizeKeys(opts *Options) error {
 		}
 	}
 
-	if opts.hasPlugin() && (opts.SidebarKey == opts.NextKey || opts.SidebarKey == opts.PickKey) {
-		return fmt.Errorf("sidebar key %q collides with the next/pick keys", opts.SidebarKey)
+	return checkKeysDistinct(*opts)
+}
+
+// checkKeysDistinct refuses an overseer or sidebar key that another cogitator
+// bind uses, because one key can run only one of the binds.
+func checkKeysDistinct(opts Options) error {
+	if opts.OverseerKey == opts.NextKey || opts.OverseerKey == opts.PickKey {
+		return fmt.Errorf("overseer key %q collides with the next/pick keys", opts.OverseerKey)
+	}
+
+	if !opts.hasPlugin() {
+		return nil
+	}
+
+	if opts.SidebarKey == opts.NextKey || opts.SidebarKey == opts.PickKey || opts.SidebarKey == opts.OverseerKey {
+		return fmt.Errorf("sidebar key %q collides with the next/pick/overseer keys", opts.SidebarKey)
 	}
 
 	return nil
@@ -792,6 +814,9 @@ func defaultedKeys(requested, opts Options) []keyChoice {
 	}
 	if requested.PickKey == "" {
 		keys = append(keys, keyChoice{flag: "--pick-key", key: opts.PickKey})
+	}
+	if requested.OverseerKey == "" {
+		keys = append(keys, keyChoice{flag: "--overseer-key", key: opts.OverseerKey})
 	}
 	if opts.hasPlugin() && requested.SidebarKey == "" {
 		keys = append(keys, keyChoice{flag: "--sidebar-key", key: opts.SidebarKey})
@@ -1473,6 +1498,7 @@ func bindings(indent string, spec bindSpec) string {
 	return indent + "shared_among " + kdlQuote(spec.mode.name) + " {\n" +
 		inner + "bind " + kdlQuote(spec.nextKey) + " { Run " + bin + ` "next" { floating true; close_on_exit true; }; ` + back + "\n" +
 		inner + "bind " + kdlQuote(spec.pickKey) + " { Run " + bin + ` "pick" { floating true; close_on_exit true; width "70%"; height "60%"; x "15%"; y "20%"; }; ` + back + "\n" +
+		inner + "bind " + kdlQuote(spec.overseerKey) + " { Run " + bin + ` "overseer" { floating true; close_on_exit true; }; ` + back + "\n" +
 		sidebar +
 		indent + "}\n"
 }

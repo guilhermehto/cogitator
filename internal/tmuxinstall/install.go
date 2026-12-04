@@ -23,6 +23,8 @@ import (
 const (
 	DefaultNextKey = "Space"
 	DefaultPickKey = "a"
+	// Lower-case o is a stock tmux binding (select the next pane).
+	DefaultOverseerKey = "O"
 
 	ownedFileHeader = "# managed by cogitator — regenerate with `cogitator tmux install`"
 	prefixKeyTable  = "prefix"
@@ -32,19 +34,20 @@ var (
 	boundKeyLine     = regexp.MustCompile(`^bind(?:-key)?\s+(\S+)\s`)
 	bindCommandLine  = regexp.MustCompile(`^bind(?:-key)?\s`)
 	sourceCommand    = regexp.MustCompile(`^source(?:-file)?\s+(.*)$`)
-	cogitatorCommand = regexp.MustCompile(`cogitator\S*\s+(?:pick|next)\b`)
+	cogitatorCommand = regexp.MustCompile(`cogitator\S*\s+(?:pick|next|overseer)\b`)
 	ownedNextBinary  = regexp.MustCompile(`run-shell -b "'([^']*)' next --client`)
 )
 
 // Options are the user-facing flags shared by Install and Uninstall.
 type Options struct {
-	NextKey    string
-	PickKey    string
-	ConfigPath string
-	Binary     string
-	DryRun     bool
-	NoReload   bool
-	Force      bool
+	NextKey     string
+	PickKey     string
+	OverseerKey string
+	ConfigPath  string
+	Binary      string
+	DryRun      bool
+	NoReload    bool
+	Force       bool
 }
 
 // Installer holds the environment seams so tests never read the real home,
@@ -97,7 +100,7 @@ func (i Installer) Install(opts Options) error {
 	}
 
 	if p.status.State == installkit.Current {
-		fmt.Fprintf(i.Out, "%s already set up (next: prefix+%s, pick: prefix+%s)\n", i.OwnedPath, p.opts.NextKey, p.opts.PickKey)
+		fmt.Fprintf(i.Out, "%s already set up (%s)\n", i.OwnedPath, keySummary(p.opts))
 		if opts.DryRun || opts.NoReload {
 			return nil
 		}
@@ -127,8 +130,11 @@ func (i Installer) plan(opts Options) (plan, error) {
 	if opts.PickKey == "" {
 		opts.PickKey = DefaultPickKey
 	}
+	if opts.OverseerKey == "" {
+		opts.OverseerKey = DefaultOverseerKey
+	}
 
-	for _, key := range []string{opts.NextKey, opts.PickKey} {
+	for _, key := range boundKeys(opts) {
 		if err := validateKey(key); err != nil {
 			return plan{}, err
 		}
@@ -152,7 +158,7 @@ func (i Installer) plan(opts Options) (plan, error) {
 	p := plan{
 		opts:       opts,
 		binary:     binary,
-		owned:      ownedFileContent(binary, opts.NextKey, opts.PickKey),
+		owned:      ownedFileContent(binary, opts),
 		confPath:   confPath,
 		existing:   existing,
 		mode:       mode,
@@ -217,8 +223,8 @@ func staleDetail(owned, binary string) string {
 	return old + " -> " + binary
 }
 
-// WithManagedKeys fills opts' empty next/pick keys with the ones the owned
-// file binds, so re-running install keeps keys the user chose earlier.
+// WithManagedKeys fills opts' empty keys with the ones the owned file binds,
+// so re-running install keeps keys the user chose earlier.
 func (i Installer) WithManagedKeys(opts Options) Options {
 	content, err := os.ReadFile(i.OwnedPath)
 	if err != nil {
@@ -233,6 +239,8 @@ func (i Installer) WithManagedKeys(opts Options) Options {
 			opts.NextKey = match[1]
 		case strings.Contains(line, " pick --client") && opts.PickKey == "":
 			opts.PickKey = match[1]
+		case strings.Contains(line, " overseer --client") && opts.OverseerKey == "":
+			opts.OverseerKey = match[1]
 		}
 	}
 
@@ -339,7 +347,7 @@ func (i Installer) write(p plan) error {
 	if err := installkit.WriteFileAtomic(i.OwnedPath, []byte(p.owned), 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", i.OwnedPath, err)
 	}
-	fmt.Fprintf(i.Out, "wrote %s (next: prefix+%s, pick: prefix+%s)\n", i.OwnedPath, p.opts.NextKey, p.opts.PickKey)
+	fmt.Fprintf(i.Out, "wrote %s (%s)\n", i.OwnedPath, keySummary(p.opts))
 
 	updated, linked := withSourceLine(p.existing, i.OwnedPath, p.sourceLine)
 	if !linked {
@@ -404,7 +412,7 @@ func (i Installer) reload(opts Options) error {
 		return nil
 	}
 
-	i.warnOnConflicts([]string{opts.NextKey, opts.PickKey})
+	i.warnOnConflicts(boundKeys(opts))
 
 	if _, err := i.Tmux.Run("source-file", i.OwnedPath); err != nil {
 		return fmt.Errorf("apply bindings to running tmux: %w", err)
@@ -459,7 +467,7 @@ func (i Installer) currentBinding(key string) string {
 }
 
 // ownedBoundKeys reads the keys from the owned file so uninstall honours
-// custom --next-key/--pick-key without any extra persisted state.
+// custom keys without any extra persisted state.
 func (i Installer) ownedBoundKeys() []string {
 	content, err := os.ReadFile(i.OwnedPath)
 	if err != nil {
@@ -477,7 +485,21 @@ func (i Installer) ownedBoundKeys() []string {
 }
 
 func runsCogitator(binding string) bool {
-	return strings.Contains(binding, " next --client") || strings.Contains(binding, " pick --client")
+	for _, command := range []string{" next --client", " pick --client", " overseer --client"} {
+		if strings.Contains(binding, command) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func boundKeys(opts Options) []string {
+	return []string{opts.NextKey, opts.PickKey, opts.OverseerKey}
+}
+
+func keySummary(opts Options) string {
+	return fmt.Sprintf("next: prefix+%s, pick: prefix+%s, overseer: prefix+%s", opts.NextKey, opts.PickKey, opts.OverseerKey)
 }
 
 func validateKey(key string) error {
@@ -572,15 +594,17 @@ func sourceFileLine(ownedPath string) string {
 // ownedFileContent renders the bindings. The command string passes through
 // tmux's config parser (tmuxQuote) and then sh (shellQuote); the #{...}
 // formats stay literal so tmux expands them when the key fires.
-func ownedFileContent(binary, nextKey, pickKey string) string {
+func ownedFileContent(binary string, opts Options) string {
 	quotedBinary := shellQuote(escapeTmuxFormat(binary))
 	nextCommand := quotedBinary + ` next --client '#{client_name}' --window '#{window_id}' --session '#{session_id}'`
 	pickCommand := quotedBinary + ` pick --client '#{client_name}'`
+	overseerCommand := quotedBinary + ` overseer --client '#{client_name}'`
 
 	return strings.Join([]string{
 		ownedFileHeader,
-		fmt.Sprintf("bind %s run-shell -b %s", nextKey, tmuxQuote(nextCommand)),
-		fmt.Sprintf("bind %s display-popup -E -w 70%% -h 60%% -b rounded -T ' agents ' %s", pickKey, tmuxQuote(pickCommand)),
+		fmt.Sprintf("bind %s run-shell -b %s", opts.NextKey, tmuxQuote(nextCommand)),
+		fmt.Sprintf("bind %s display-popup -E -w 70%% -h 60%% -b rounded -T ' agents ' %s", opts.PickKey, tmuxQuote(pickCommand)),
+		fmt.Sprintf("bind %s run-shell -b %s", opts.OverseerKey, tmuxQuote(overseerCommand)),
 		"",
 	}, "\n")
 }

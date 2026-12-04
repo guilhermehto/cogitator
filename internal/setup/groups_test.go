@@ -10,6 +10,7 @@ import (
 
 	"github.com/guilhermehto/cogitator/internal/hookinstall"
 	"github.com/guilhermehto/cogitator/internal/installkit"
+	"github.com/guilhermehto/cogitator/internal/overseer"
 	"github.com/guilhermehto/cogitator/internal/tmuxinstall"
 	"github.com/guilhermehto/cogitator/internal/zellijinstall"
 )
@@ -75,6 +76,44 @@ func TestMultiplexerGroupsSkipToolsNotOnPath(t *testing.T) {
 	}
 }
 
+func TestTmuxGroupOffersTheOverseerKeyAndKeepsTheInstalledOne(t *testing.T) {
+	home := t.TempDir()
+	installer := tmuxinstall.Installer{
+		Home:      home,
+		OwnedPath: filepath.Join(home, ".config", "cogitator", "tmux.conf"),
+		Out:       &bytes.Buffer{},
+		Warn:      &bytes.Buffer{},
+	}
+	env := fakeEnv(map[string]bool{"tmux": true}, "")
+
+	fresh := TmuxGroup(env, installer, false)
+	if got := strings.Join(defaults(fresh.Keys), ","); got != "Space,a,O" {
+		t.Fatalf("key defaults = %s, want Space,a,O", got)
+	}
+
+	if _, err := fresh.Install(testBinary, []string{"Space", "a", "g"}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	owned, err := os.ReadFile(installer.OwnedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(owned), "bind g run-shell -b \"'"+testBinary+"' overseer ") {
+		t.Fatalf("overseer key g not bound:\n%s", owned)
+	}
+
+	installed := TmuxGroup(env, installer, false)
+	if got := strings.Join(defaults(installed.Keys), ","); got != "Space,a,g" {
+		t.Fatalf("key defaults after install = %s, want Space,a,g", got)
+	}
+	for _, row := range installed.Check(testBinary) {
+		if row.Err != nil || row.Status.State != installkit.Current {
+			t.Errorf("%s = %+v (%v), want current", row.Component, row.Status, row.Err)
+		}
+	}
+}
+
 func newZellijInstaller(t *testing.T) (zellijinstall.Installer, string) {
 	t.Helper()
 
@@ -98,12 +137,12 @@ func TestZellijGroupDefaultsToTheKeysAlreadyInstalled(t *testing.T) {
 		wantState installkit.State
 	}{
 		"fresh config offers the installer defaults": {
-			wantKeys:  "Space,a,g",
+			wantKeys:  "Space,a,O,g",
 			wantState: installkit.Missing,
 		},
 		"custom keys are offered back and stay current": {
-			installed: &zellijinstall.Options{Binary: testBinary, NextKey: "n", PickKey: "p", SidebarKey: "s", Bundled: bundled},
-			wantKeys:  "n,p,s",
+			installed: &zellijinstall.Options{Binary: testBinary, NextKey: "n", PickKey: "p", OverseerKey: "v", SidebarKey: "s", Bundled: bundled},
+			wantKeys:  "n,p,v,s",
 			wantState: installkit.Current,
 		},
 	}
@@ -138,8 +177,8 @@ func TestZellijGroupWithoutBundledPluginSaysSo(t *testing.T) {
 	if len(rows) != 2 || rows[1].Status.State != installkit.Unavailable || rows[1].Status.Detail != "plugin not bundled in this build" {
 		t.Fatalf("rows = %+v, want an unavailable sidebar naming the missing plugin", rows)
 	}
-	if len(group.Keys) != 2 {
-		t.Fatalf("keys = %+v, want next and pick only", group.Keys)
+	if len(group.Keys) != 3 {
+		t.Fatalf("keys = %+v, want next, pick and overseer only", group.Keys)
 	}
 }
 
@@ -195,5 +234,71 @@ func TestHooksGroupInstallsOnlyPendingHarnesses(t *testing.T) {
 	}
 	if strings.Join(followUps, ",") != "restart Claude Code" || !strings.Contains(out.String(), "Claude Code: installed /h/Claude Code") {
 		t.Fatalf("follow-ups = %v, output = %q", followUps, out.String())
+	}
+}
+
+func skillFile(claudeHome string) string {
+	return filepath.Join(claudeHome, "skills", "cogitator", "SKILL.md")
+}
+
+func TestSkillGroupReportsTheSkillState(t *testing.T) {
+	cases := map[string]struct {
+		existing  string
+		wantState installkit.State
+	}{
+		"no skill file is missing":        {wantState: installkit.Missing},
+		"the skill of this build":         {existing: overseer.SkillStub(), wantState: installkit.Current},
+		"another skill text needs update": {existing: "an older skill\n", wantState: installkit.Stale},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			claudeHome := t.TempDir()
+			if tc.existing != "" {
+				if err := os.MkdirAll(filepath.Dir(skillFile(claudeHome)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(skillFile(claudeHome), []byte(tc.existing), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			rows := SkillGroup(claudeHome, &bytes.Buffer{}).Check(testBinary)
+			if len(rows) != 1 || rows[0].Err != nil || rows[0].Status.State != tc.wantState || rows[0].Status.Path != skillFile(claudeHome) {
+				t.Fatalf("rows = %+v, want one %v row for %s", rows, tc.wantState, skillFile(claudeHome))
+			}
+		})
+	}
+}
+
+func TestSkillGroupWritesThroughASymlinkedSkillFile(t *testing.T) {
+	claudeHome := t.TempDir()
+	target := filepath.Join(t.TempDir(), "dotfiles", "SKILL.md")
+	for _, dir := range []string{filepath.Dir(target), filepath.Dir(skillFile(claudeHome))} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(target, []byte("an older skill\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, skillFile(claudeHome)); err != nil {
+		t.Fatal(err)
+	}
+
+	group := SkillGroup(claudeHome, &bytes.Buffer{})
+	if _, err := group.Install(testBinary, nil, group.Check(testBinary)); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Lstat(skillFile(claudeHome))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("the skill file is no longer a symlink")
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != overseer.SkillStub() {
+		t.Fatalf("link target = %q (%v), want the skill of this build", got, err)
 	}
 }

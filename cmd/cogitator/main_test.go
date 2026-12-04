@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,6 +16,8 @@ import (
 	"github.com/guilhermehto/cogitator/internal/agents"
 	"github.com/guilhermehto/cogitator/internal/config"
 	"github.com/guilhermehto/cogitator/internal/pathnorm"
+	"github.com/guilhermehto/cogitator/internal/tmuxinstall"
+	"github.com/guilhermehto/cogitator/internal/zellijinstall"
 )
 
 // entryCalls records which entry points a command line reached.
@@ -559,5 +562,76 @@ func TestAgentsListGivesTheRoleKeyToTheOverseerOnly(t *testing.T) {
 	}
 	if role, has := listed.Agents[1]["role"]; has {
 		t.Errorf("worktree agent has role %v, want no role key", role)
+	}
+}
+
+const installedBinary = "/opt/bin/cogitator"
+
+func readInstalled(t *testing.T, path string) string {
+	t.Helper()
+
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(content)
+}
+
+func TestTmuxInstallKeepsTheOverseerKeyOfTheLastInstall(t *testing.T) {
+	home := t.TempDir()
+	installer := tmuxinstall.Installer{
+		Home:      home,
+		OwnedPath: filepath.Join(home, ".config", "cogitator", "tmux.conf"),
+		Out:       &bytes.Buffer{},
+		Warn:      &bytes.Buffer{},
+	}
+	steps := []struct {
+		name        string
+		overseerKey string
+		wantBind    string
+	}{
+		{name: "no flag on a new install", wantBind: "bind O run-shell"},
+		{name: "--overseer-key g", overseerKey: "g", wantBind: "bind g run-shell"},
+		{name: "no flag after --overseer-key g", wantBind: "bind g run-shell"},
+	}
+
+	for _, step := range steps {
+		opts := tmuxinstall.Options{Binary: installedBinary, OverseerKey: step.overseerKey, NoReload: true}
+		if err := installTmuxKeys(installer, opts); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+
+		owned := readInstalled(t, installer.OwnedPath)
+		if strings.Count(owned, " overseer --client") != 1 || !strings.Contains(owned, step.wantBind) {
+			t.Fatalf("%s: want one overseer line with %q in:\n%s", step.name, step.wantBind, owned)
+		}
+	}
+}
+
+func TestZellijInstallKeepsTheOverseerKeyOfTheLastInstall(t *testing.T) {
+	home := t.TempDir()
+	conf := filepath.Join(home, "config.kdl")
+	installer := zellijinstall.Installer{Home: home, Out: &bytes.Buffer{}}
+	steps := []struct {
+		name        string
+		overseerKey string
+		wantBind    string
+	}{
+		{name: "no flag on a new install", wantBind: `bind "O" { Run`},
+		{name: "--overseer-key G", overseerKey: "G", wantBind: `bind "G" { Run`},
+		{name: "no flag after --overseer-key G", wantBind: `bind "G" { Run`},
+	}
+
+	for _, step := range steps {
+		opts := zellijinstall.Options{Binary: installedBinary, OverseerKey: step.overseerKey, ConfigPath: conf}
+		if err := installZellijKeys(installer, opts); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+
+		content := readInstalled(t, conf)
+		if strings.Count(content, `"overseer"`) != 1 || !strings.Contains(content, step.wantBind+` "`+installedBinary+`" "overseer"`) {
+			t.Fatalf("%s: want one overseer bind with %q in:\n%s", step.name, step.wantBind, content)
+		}
 	}
 }

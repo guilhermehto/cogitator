@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -122,7 +123,8 @@ func TestInstallInsertsBlockInsideFirstKeybindsNode(t *testing.T) {
 
 	wantNext := `        bind "Space" { Run "/opt/bin/cogitator" "next" { floating true; close_on_exit true; }; SwitchToMode "locked"; }`
 	wantPick := `        bind "a" { Run "/opt/bin/cogitator" "pick" { floating true; close_on_exit true; width "70%"; height "60%"; x "15%"; y "20%"; }; SwitchToMode "locked"; }`
-	for _, want := range []string{`    shared_among "normal" {`, wantNext, wantPick, "    " + endMarker + "\n    locked {"} {
+	wantOverseer := `        bind "O" { Run "/opt/bin/cogitator" "overseer" { floating true; close_on_exit true; }; SwitchToMode "locked"; }`
+	for _, want := range []string{`    shared_among "normal" {`, wantNext, wantPick, wantOverseer, "    " + endMarker + "\n    locked {"} {
 		if !strings.Contains(content, want) {
 			t.Fatalf("missing %q in:\n%s", want, content)
 		}
@@ -204,7 +206,7 @@ func TestInstallBindsCustomKeys(t *testing.T) {
 	env := newTestEnv(t)
 	writeFile(t, env.conf, userShapedConfig, 0o644)
 
-	if err := env.installer.Install(Options{NextKey: "n", PickKey: "A"}); err != nil {
+	if err := env.installer.Install(Options{NextKey: "n", PickKey: "A", OverseerKey: "G"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -214,6 +216,49 @@ func TestInstallBindsCustomKeys(t *testing.T) {
 	}
 	if !strings.Contains(content, `bind "A" { Run "/opt/bin/cogitator" "pick"`) {
 		t.Fatalf("pick key not bound:\n%s", content)
+	}
+	if !strings.Contains(content, `bind "G" { Run "/opt/bin/cogitator" "overseer"`) || strings.Count(content, `"overseer"`) != 1 {
+		t.Fatalf("overseer key not bound one time:\n%s", content)
+	}
+	if !strings.Contains(env.out.String(), "overseer G") {
+		t.Fatalf("summary does not mention the overseer key: %q", env.out.String())
+	}
+}
+
+// olderInstallBlock is the owned block of an install from before the
+// overseer key, with keys the user chose.
+const olderInstallBlock = "    " + beginLine + `
+    shared_among "normal" {
+        bind "n" { Run "/opt/bin/cogitator" "next" { floating true; close_on_exit true; }; SwitchToMode "locked"; }
+        bind "y" { Run "/opt/bin/cogitator" "pick" { floating true; close_on_exit true; width "70%"; height "60%"; x "15%"; y "20%"; }; SwitchToMode "locked"; }
+    }
+    ` + endMarker + "\n"
+
+func TestInstallOverOlderInstallAddsOverseerKeyAndKeepsUserConfig(t *testing.T) {
+	env := newTestEnv(t)
+	keybindsOpening := "keybinds clear-defaults=true {\n"
+	writeFile(t, env.conf, strings.Replace(userShapedConfig, keybindsOpening, keybindsOpening+olderInstallBlock, 1), 0o644)
+
+	opts, err := env.installer.WithManagedKeys(Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.installer.Install(opts); err != nil {
+		t.Fatal(err)
+	}
+
+	content := readFile(t, env.conf)
+	for _, want := range []string{`bind "n" { Run "/opt/bin/cogitator" "next"`, `bind "y" { Run "/opt/bin/cogitator" "pick"`, `bind "O" { Run "/opt/bin/cogitator" "overseer"`} {
+		if strings.Count(content, want) != 1 {
+			t.Errorf("want one %q in:\n%s", want, content)
+		}
+	}
+
+	if err := env.installer.Uninstall(Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, env.conf); got != userShapedConfig {
+		t.Fatalf("the config outside the owned block changed, or an overseer line stayed:\n%s", got)
 	}
 }
 
@@ -581,6 +626,7 @@ func TestInstallWithoutPluginKeepsBlockUnchanged(t *testing.T) {
 		`    shared_among "normal" {` + "\n" +
 		`        bind "Space" { Run "/opt/bin/cogitator" "next" { floating true; close_on_exit true; }; SwitchToMode "locked"; }` + "\n" +
 		`        bind "a" { Run "/opt/bin/cogitator" "pick" { floating true; close_on_exit true; width "70%"; height "60%"; x "15%"; y "20%"; }; SwitchToMode "locked"; }` + "\n" +
+		`        bind "O" { Run "/opt/bin/cogitator" "overseer" { floating true; close_on_exit true; }; SwitchToMode "locked"; }` + "\n" +
 		"    }\n" +
 		"    " + endMarker + "\n" +
 		"    locked {\n"
@@ -636,6 +682,34 @@ func TestInstallRejectsSidebarKeyCollidingWithNextOrPick(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := env.installer.Install(tc.opts); err == nil {
 				t.Fatal("expected the sidebar key to be rejected")
+			}
+			if got := readFile(t, env.conf); got != userShapedConfig {
+				t.Fatalf("config written despite the error:\n%s", got)
+			}
+		})
+	}
+}
+
+func TestInstallRejectsOverseerKeyCollidingWithAnotherKey(t *testing.T) {
+	env := newTestEnv(t)
+	writeFile(t, env.conf, userShapedConfig, 0o644)
+	wasm := writePlugin(t)
+
+	cases := []struct {
+		name string
+		opts Options
+	}{
+		{"next key", Options{OverseerKey: DefaultNextKey}},
+		{"pick key", Options{OverseerKey: DefaultPickKey}},
+		{"custom pick key", Options{PickKey: DefaultOverseerKey}},
+		{"sidebar key", Options{Plugin: wasm, OverseerKey: DefaultSidebarKey}},
+		{"invalid key", Options{OverseerKey: `o" { Quit; }`}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := env.installer.Install(tc.opts); err == nil {
+				t.Fatal("expected the overseer key to be rejected")
 			}
 			if got := readFile(t, env.conf); got != userShapedConfig {
 				t.Fatalf("config written despite the error:\n%s", got)
@@ -835,6 +909,24 @@ func TestInstallRejectsDefaultNextKeyBoundInTargetMode(t *testing.T) {
 	}
 }
 
+func TestInstallRejectsDefaultOverseerKeyBoundInTargetMode(t *testing.T) {
+	env := newTestEnv(t)
+	original := "keybinds {\n    tmux {\n        bind \"" + DefaultOverseerKey + "\" { Detach; }\n    }\n}\n"
+	writeFile(t, env.conf, original, 0o644)
+
+	err := env.installer.Install(Options{})
+	if err == nil || !strings.Contains(err.Error(), `"`+DefaultOverseerKey+`"`) || !strings.Contains(err.Error(), "--overseer-key") {
+		t.Fatalf("want an error naming %q and --overseer-key, got %v", DefaultOverseerKey, err)
+	}
+	if got := readFile(t, env.conf); got != original {
+		t.Fatalf("config written despite the clash:\n%s", got)
+	}
+
+	if err := env.installer.Install(Options{OverseerKey: DefaultOverseerKey}); err != nil {
+		t.Fatalf("an overseer key that the user passed was refused: %v", err)
+	}
+}
+
 func TestInstallRejectsDefaultPickKeyBoundInModeSectionWithProperties(t *testing.T) {
 	env := newTestEnv(t)
 	original := "default_mode \"locked\"\nkeybinds {\n    normal clear-defaults=true {\n        bind \"" + DefaultPickKey + "\" { NewTab; SwitchToMode \"locked\"; }\n    }\n}\n"
@@ -912,7 +1004,7 @@ func TestDefaultKeysAreFreeInTmuxStyleNormalTable(t *testing.T) {
 		}
 	}
 
-	for _, key := range []string{DefaultNextKey, DefaultPickKey, DefaultSidebarKey} {
+	for _, key := range []string{DefaultNextKey, DefaultPickKey, DefaultOverseerKey, DefaultSidebarKey} {
 		if bound[canonicalKey(key)] {
 			t.Fatalf("default key %q clashes with the tmux-style normal table", key)
 		}
@@ -925,7 +1017,7 @@ func TestDefaultKeysAreFreeInTmuxStyleNormalTable(t *testing.T) {
 	}
 }
 
-func TestDefaultSidebarKeyIsFreeInStockTmuxMode(t *testing.T) {
+func TestDefaultSidebarAndOverseerKeysAreFreeInStockTmuxMode(t *testing.T) {
 	bound := boundKeys(stockTmuxTable, tmuxMode.name)
 	for _, key := range []string{"Space", "\"", "Ctrl g", "Alt Left", "enter", "esc"} {
 		if !bound[canonicalKey(key)] {
@@ -936,8 +1028,10 @@ func TestDefaultSidebarKeyIsFreeInStockTmuxMode(t *testing.T) {
 		t.Fatal("tmux's own Ctrl b bind not detected")
 	}
 
-	if bound[canonicalKey(DefaultSidebarKey)] {
-		t.Fatalf("default sidebar key %q clashes with stock tmux-mode binds", DefaultSidebarKey)
+	for _, key := range []string{DefaultSidebarKey, DefaultOverseerKey} {
+		if bound[canonicalKey(key)] {
+			t.Fatalf("default key %q clashes with stock tmux-mode binds", key)
+		}
 	}
 
 	env := newTestEnv(t)
@@ -1570,14 +1664,14 @@ func TestWithManagedKeysKeepsInstalledKeys(t *testing.T) {
 		},
 		{
 			name:      "installed custom keys fill empty ones",
-			installed: &Options{NextKey: "n", PickKey: "Ctrl p", SidebarKey: "s", Bundled: bundled()},
-			want:      Options{NextKey: "n", PickKey: "Ctrl p", SidebarKey: "s"},
+			installed: &Options{NextKey: "n", PickKey: "Ctrl p", OverseerKey: "G", SidebarKey: "s", Bundled: bundled()},
+			want:      Options{NextKey: "n", PickKey: "Ctrl p", OverseerKey: "G", SidebarKey: "s"},
 		},
 		{
 			name:      "explicit keys win over installed ones",
-			installed: &Options{NextKey: "n", PickKey: "Ctrl p"},
-			requested: Options{PickKey: "x"},
-			want:      Options{NextKey: "n", PickKey: "x"},
+			installed: &Options{NextKey: "n", PickKey: "Ctrl p", OverseerKey: "G"},
+			requested: Options{PickKey: "x", OverseerKey: "w"},
+			want:      Options{NextKey: "n", PickKey: "x", OverseerKey: "w"},
 		},
 	}
 
@@ -1595,8 +1689,10 @@ func TestWithManagedKeysKeepsInstalledKeys(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.NextKey != tc.want.NextKey || got.PickKey != tc.want.PickKey || got.SidebarKey != tc.want.SidebarKey {
-				t.Fatalf("keys = %q/%q/%q, want %q/%q/%q", got.NextKey, got.PickKey, got.SidebarKey, tc.want.NextKey, tc.want.PickKey, tc.want.SidebarKey)
+			gotKeys := []string{got.NextKey, got.PickKey, got.OverseerKey, got.SidebarKey}
+			wantKeys := []string{tc.want.NextKey, tc.want.PickKey, tc.want.OverseerKey, tc.want.SidebarKey}
+			if !slices.Equal(gotKeys, wantKeys) {
+				t.Fatalf("next/pick/overseer/sidebar keys = %q, want %q", gotKeys, wantKeys)
 			}
 		})
 	}
@@ -1627,6 +1723,13 @@ keybinds clear-defaults=true {
                 floating true
                 hold_on_close false
                 width "70%"
+            }
+            SwitchToMode "locked"
+        }
+        bind "V" {
+            Run "/old/cogitator" "overseer" {
+                floating true
+                hold_on_close false
             }
             SwitchToMode "locked"
         }
@@ -1722,8 +1825,8 @@ func TestWithManagedKeysRecoversKeysZellijStrippedOfMarkers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got.NextKey != "space" || got.PickKey != "y" || got.SidebarKey != "g" {
-		t.Fatalf("keys = %q/%q/%q, want space/y/g", got.NextKey, got.PickKey, got.SidebarKey)
+	if got.NextKey != "space" || got.PickKey != "y" || got.OverseerKey != "V" || got.SidebarKey != "g" {
+		t.Fatalf("keys = %q/%q/%q/%q, want space/y/V/g", got.NextKey, got.PickKey, got.OverseerKey, got.SidebarKey)
 	}
 }
 

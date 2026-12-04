@@ -19,6 +19,7 @@
 | `Enter`   | Workspaces pane focused, on a session row | launch the session in tmux                                                                                                                                    |
 | `Esc`     | inside add/edit prompt                  | cancel the prompt without quitting                                                                                                                              |
 | `Enter`   | inside add/edit prompt                  | submit the prompt                                                                                                                                               |
+| `prefix` + `O` | tmux or zellij, after `cogitator setup`, `cogitator tmux install` or `cogitator zellij install` | jump to the overseer session from any pane; the running TUI starts the session when it is not up. `--overseer-key KEY` of the two install commands changes the key, and a later install keeps it |
 
 ::: info
 `Tab` inside the inline add/edit prompt is consumed by the text input widget (cursor

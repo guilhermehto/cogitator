@@ -304,6 +304,7 @@ func runTmuxCommand(args []string) {
 	if action == "install" {
 		flags.StringVar(&opts.NextKey, "next-key", tmuxinstall.DefaultNextKey, "prefix key that jumps to the next agent needing attention")
 		flags.StringVar(&opts.PickKey, "pick-key", tmuxinstall.DefaultPickKey, "prefix key that opens the agent picker")
+		flags.StringVar(&opts.OverseerKey, "overseer-key", "", fmt.Sprintf("prefix key that jumps to the overseer (default: the key of the last install, else %q)", tmuxinstall.DefaultOverseerKey))
 		flags.StringVar(&opts.Binary, "binary", "", "cogitator binary to bind (default: PATH lookup, then this executable)")
 		flags.BoolVar(&opts.Force, "force", false, "install even when cogitator is already bound outside the owned file")
 	}
@@ -311,7 +312,7 @@ func runTmuxCommand(args []string) {
 
 	installer, err := newTmuxInstaller()
 	if err == nil && action == "install" {
-		err = installer.Install(opts)
+		err = installTmuxKeys(installer, opts)
 	} else if err == nil {
 		err = installer.Uninstall(opts)
 	}
@@ -319,6 +320,14 @@ func runTmuxCommand(args []string) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// installTmuxKeys keeps the overseer key of the last install when the user
+// passes no --overseer-key.
+func installTmuxKeys(installer tmuxinstall.Installer, opts tmuxinstall.Options) error {
+	fillEmpty(&opts.OverseerKey, installer.WithManagedKeys(tmuxinstall.Options{}).OverseerKey)
+
+	return installer.Install(opts)
 }
 
 func newTmuxInstaller() (tmuxinstall.Installer, error) {
@@ -362,6 +371,7 @@ func runZellijCommand(args []string) {
 	if action == "install" {
 		flags.StringVar(&opts.NextKey, "next-key", "", fmt.Sprintf("normal-mode key that jumps to the next agent needing attention (default %q)", zellijinstall.DefaultNextKey))
 		flags.StringVar(&opts.PickKey, "pick-key", "", fmt.Sprintf("normal-mode key that opens the agent picker (default %q)", zellijinstall.DefaultPickKey))
+		flags.StringVar(&opts.OverseerKey, "overseer-key", "", fmt.Sprintf("normal-mode key that jumps to the overseer (default: the key of the last install, else %q)", zellijinstall.DefaultOverseerKey))
 		flags.StringVar(&opts.Binary, "binary", "", "cogitator binary to bind (default: PATH lookup, then this executable)")
 		flags.StringVar(&opts.Plugin, "plugin", "", "cogitator zellij plugin wasm to dock as a sidebar in new sessions (default: the plugin bundled in this binary)")
 		flags.BoolVar(&noSidebar, "no-sidebar", false, "bind next/pick only, without the sidebar plugin or default_layout")
@@ -384,7 +394,7 @@ func runZellijCommand(args []string) {
 	}
 
 	if action == "install" {
-		err = installer.Install(opts)
+		err = installZellijKeys(installer, opts)
 	} else {
 		err = installer.Uninstall(opts)
 	}
@@ -392,6 +402,18 @@ func runZellijCommand(args []string) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// installZellijKeys keeps the overseer key of the last install when the user
+// passes no --overseer-key.
+func installZellijKeys(installer zellijinstall.Installer, opts zellijinstall.Options) error {
+	managed, err := installer.WithManagedKeys(zellijinstall.Options{ConfigPath: opts.ConfigPath})
+	if err != nil {
+		return err
+	}
+	fillEmpty(&opts.OverseerKey, managed.OverseerKey)
+
+	return installer.Install(opts)
 }
 
 func newZellijInstaller() (zellijinstall.Installer, error) {
@@ -455,6 +477,12 @@ func newSetupWizard(binary string) (setup.Wizard, error) {
 		bundled = &zellijinstall.BundledPlugin{Wasm: wasm, Version: version}
 	}
 
+	cfg := config.Default()
+	claudeHome, err := claudecode.HomeDir(cfg.ClaudeCodeHome)
+	if err != nil {
+		return setup.Wizard{}, err
+	}
+
 	env := setup.Env{LookPath: exec.LookPath, Output: commandOutput}
 
 	return setup.Wizard{
@@ -463,7 +491,8 @@ func newSetupWizard(binary string) (setup.Wizard, error) {
 		Groups: []setup.Group{
 			setup.TmuxGroup(env, tmuxInstaller, os.Getenv("TMUX") != ""),
 			setup.ZellijGroup(env, zellijInstaller, bundled),
-			setup.HooksGroup(env, hookinstall.Harnesses(config.Default()), os.Stdout),
+			setup.HooksGroup(env, hookinstall.Harnesses(cfg), os.Stdout),
+			setup.SkillGroup(claudeHome, os.Stdout),
 		},
 		In:  os.Stdin,
 		Out: os.Stdout,

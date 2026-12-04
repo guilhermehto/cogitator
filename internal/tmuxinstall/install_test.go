@@ -180,6 +180,62 @@ func TestInstallBindsCustomKeys(t *testing.T) {
 	}
 }
 
+func TestInstallBindsOverseerKey(t *testing.T) {
+	cases := map[string]struct {
+		opts    Options
+		wantKey string
+	}{
+		"default key": {opts: Options{NoReload: true}, wantKey: DefaultOverseerKey},
+		"custom key":  {opts: Options{OverseerKey: "g", NoReload: true}, wantKey: "g"},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			env := newTestEnv(t, nil)
+
+			if err := env.installer.Install(tc.opts); err != nil {
+				t.Fatal(err)
+			}
+
+			owned := readFile(t, env.installer.OwnedPath)
+			want := "bind " + tc.wantKey + ` run-shell -b "'` + testBinary + `' overseer --client '#{client_name}'"`
+			if countLines(owned, "overseer") != 1 || countLines(owned, want) != 1 {
+				t.Fatalf("want one overseer line %q in:\n%s", want, owned)
+			}
+		})
+	}
+}
+
+// olderOwnedFile is the owned file of an install from before the overseer
+// key, with keys the user chose.
+const olderOwnedFile = ownedFileHeader + `
+bind n run-shell -b "'/opt/bin/cogitator' next --client '#{client_name}' --window '#{window_id}' --session '#{session_id}'"
+bind C-p display-popup -E -w 70% -h 60% -b rounded -T ' agents ' "'/opt/bin/cogitator' pick --client '#{client_name}'"
+`
+
+func TestInstallOverOlderInstallAddsOverseerKeyAndKeepsUserConfig(t *testing.T) {
+	env := newTestEnv(t, nil)
+	conf := filepath.Join(env.home, ".tmux.conf")
+	userConf := "set -g mouse on\n" + sourceFileLine(env.installer.OwnedPath) + "\nbind r source-file ~/.tmux.conf\n"
+	writeFile(t, conf, userConf)
+	writeFile(t, env.installer.OwnedPath, olderOwnedFile)
+
+	opts := env.installer.WithManagedKeys(Options{NoReload: true})
+	if err := env.installer.Install(opts); err != nil {
+		t.Fatal(err)
+	}
+
+	owned := readFile(t, env.installer.OwnedPath)
+	for _, want := range []string{"bind n run-shell", "bind C-p display-popup", "bind " + DefaultOverseerKey + " run-shell"} {
+		if countLines(owned, want) != 1 {
+			t.Errorf("want one %q line in:\n%s", want, owned)
+		}
+	}
+	if got := readFile(t, conf); got != userConf {
+		t.Fatalf("tmux.conf changed:\n got %q\nwant %q", got, userConf)
+	}
+}
+
 func TestInstallRejectsGoRunBinary(t *testing.T) {
 	env := newTestEnv(t, nil)
 
@@ -329,6 +385,30 @@ func TestUninstallUnbindsOnlyKeysRunningCogitator(t *testing.T) {
 	}
 }
 
+func TestUninstallLeavesNoOverseerBinding(t *testing.T) {
+	tmux := &fakeTmux{bindings: map[string]string{
+		"O": `bind-key -T prefix O run-shell -b "'/x/cogitator' overseer --client '#{client_name}'"`,
+	}}
+	env := newTestEnv(t, tmux)
+	if err := env.installer.Install(Options{NoReload: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := env.installer.Uninstall(Options{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if conf := readFile(t, filepath.Join(env.home, ".tmux.conf")); strings.Contains(conf, "cogitator") {
+		t.Fatalf("tmux.conf still names cogitator:\n%s", conf)
+	}
+	if _, err := os.Stat(env.installer.OwnedPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("owned file with the overseer bind should be deleted")
+	}
+	if !strings.Contains(env.out.String(), "unbound prefix+O") {
+		t.Fatalf("overseer key not unbound in the running server: %q", env.out.String())
+	}
+}
+
 func TestInstalledBindingWithSpacedBinaryPathLoadsInTmux(t *testing.T) {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux not installed")
@@ -364,7 +444,7 @@ func TestInstalledBindingWithSpacedBinaryPathLoadsInTmux(t *testing.T) {
 		t.Fatalf("source-file failed: %v %s", err, out)
 	}
 
-	for _, key := range []string{"Space", "a"} {
+	for _, key := range []string{"Space", "a", DefaultOverseerKey} {
 		out, err := tmux("list-keys", "-T", "prefix", key)
 		if err != nil {
 			t.Fatal(err)
@@ -439,6 +519,14 @@ func TestCheckReportsWiringState(t *testing.T) {
 			wantState: installkit.Foreign,
 			wantPath:  func(env testEnv) string { return filepath.Join(env.home, "x.conf") },
 			wantLine:  2,
+		},
+		"hand-written overseer bind is foreign": {
+			setup: func(t *testing.T, env testEnv) {
+				writeFile(t, filepath.Join(env.home, ".tmux.conf"), "bind O run-shell -b 'cogitator overseer'\n")
+			},
+			wantState: installkit.Foreign,
+			wantPath:  func(env testEnv) string { return filepath.Join(env.home, ".tmux.conf") },
+			wantLine:  1,
 		},
 		"popup bind beside a current install is foreign": {
 			setup: func(t *testing.T, env testEnv) {
@@ -609,23 +697,20 @@ func TestWithManagedKeysKeepsInstalledKeys(t *testing.T) {
 	cases := map[string]struct {
 		installed *Options
 		requested Options
-		wantNext  string
-		wantPick  string
+		want      Options
 	}{
 		"nothing installed leaves keys empty": {
 			requested: Options{},
 		},
 		"installed custom keys fill empty ones": {
-			installed: &Options{NextKey: "n", PickKey: "C-p", NoReload: true},
+			installed: &Options{NextKey: "n", PickKey: "C-p", OverseerKey: "g", NoReload: true},
 			requested: Options{},
-			wantNext:  "n",
-			wantPick:  "C-p",
+			want:      Options{NextKey: "n", PickKey: "C-p", OverseerKey: "g"},
 		},
 		"explicit keys win over installed ones": {
-			installed: &Options{NextKey: "n", PickKey: "C-p", NoReload: true},
-			requested: Options{NextKey: "x"},
-			wantNext:  "x",
-			wantPick:  "C-p",
+			installed: &Options{NextKey: "n", PickKey: "C-p", OverseerKey: "g", NoReload: true},
+			requested: Options{NextKey: "x", OverseerKey: "G"},
+			want:      Options{NextKey: "x", PickKey: "C-p", OverseerKey: "G"},
 		},
 	}
 
@@ -638,9 +723,8 @@ func TestWithManagedKeysKeepsInstalledKeys(t *testing.T) {
 				}
 			}
 
-			got := env.installer.WithManagedKeys(tc.requested)
-			if got.NextKey != tc.wantNext || got.PickKey != tc.wantPick {
-				t.Fatalf("keys = %q/%q, want %q/%q", got.NextKey, got.PickKey, tc.wantNext, tc.wantPick)
+			if got := env.installer.WithManagedKeys(tc.requested); got != tc.want {
+				t.Fatalf("keys = %+v, want %+v", got, tc.want)
 			}
 		})
 	}

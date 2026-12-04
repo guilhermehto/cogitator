@@ -4,10 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/guilhermehto/cogitator/internal/hookinstall"
 	"github.com/guilhermehto/cogitator/internal/installkit"
+	"github.com/guilhermehto/cogitator/internal/overseer"
 	"github.com/guilhermehto/cogitator/internal/tmuxinstall"
 	"github.com/guilhermehto/cogitator/internal/zellijinstall"
 )
@@ -37,8 +41,8 @@ func unavailable(components []string, detail string) []Row {
 	return rows
 }
 
-// TmuxGroup wires the tmux next/pick keys. reload applies them to the
-// running tmux server; without it the follow-up says how.
+// TmuxGroup wires the tmux next/pick/overseer keys. reload applies them to
+// the running tmux server; without it the follow-up says how.
 func TmuxGroup(env Env, installer tmuxinstall.Installer, reload bool) Group {
 	const component = "tmux keybinds"
 
@@ -52,10 +56,11 @@ func TmuxGroup(env Env, installer tmuxinstall.Installer, reload bool) Group {
 	group.Keys = []Key{
 		{Name: "next key (prefix +)", Default: orDefault(managed.NextKey, tmuxinstall.DefaultNextKey)},
 		{Name: "pick key (prefix +)", Default: orDefault(managed.PickKey, tmuxinstall.DefaultPickKey)},
+		{Name: "overseer key (prefix +)", Default: orDefault(managed.OverseerKey, tmuxinstall.DefaultOverseerKey)},
 	}
 
 	options := func(binary string, keys []string) tmuxinstall.Options {
-		return tmuxinstall.Options{Binary: binary, NextKey: keys[0], PickKey: keys[1], NoReload: !reload}
+		return tmuxinstall.Options{Binary: binary, NextKey: keys[0], PickKey: keys[1], OverseerKey: keys[2], NoReload: !reload}
 	}
 
 	group.Check = func(binary string) []Row {
@@ -76,9 +81,9 @@ func TmuxGroup(env Env, installer tmuxinstall.Installer, reload bool) Group {
 	return group
 }
 
-// ZellijGroup wires the zellij next/pick keys and, when this build bundles
-// the plugin, the sidebar. Both live in one config.kdl, so wiring the user
-// wrote by hand in either skips the whole install.
+// ZellijGroup wires the zellij next/pick/overseer keys and, when this build
+// bundles the plugin, the sidebar. Both live in one config.kdl, so wiring the
+// user wrote by hand in either skips the whole install.
 func ZellijGroup(env Env, installer zellijinstall.Installer, bundled *zellijinstall.BundledPlugin) Group {
 	const keybinds, sidebar = "zellij keybinds", "zellij sidebar"
 
@@ -96,6 +101,7 @@ func ZellijGroup(env Env, installer zellijinstall.Installer, bundled *zellijinst
 	group.Keys = []Key{
 		{Name: "next key", Default: orDefault(managed.NextKey, zellijinstall.DefaultNextKey)},
 		{Name: "pick key", Default: orDefault(managed.PickKey, zellijinstall.DefaultPickKey)},
+		{Name: "overseer key", Default: orDefault(managed.OverseerKey, zellijinstall.DefaultOverseerKey)},
 	}
 	if bundled != nil {
 		group.Keys = append(group.Keys, Key{Name: "sidebar key", Default: orDefault(managed.SidebarKey, zellijinstall.DefaultSidebarKey)})
@@ -103,13 +109,14 @@ func ZellijGroup(env Env, installer zellijinstall.Installer, bundled *zellijinst
 
 	options := func(binary string, keys []string) zellijinstall.Options {
 		opts := zellijinstall.Options{
-			Binary:  binary,
-			NextKey: unlessDefault(keys[0], zellijinstall.DefaultNextKey),
-			PickKey: unlessDefault(keys[1], zellijinstall.DefaultPickKey),
-			Bundled: bundled,
+			Binary:      binary,
+			NextKey:     unlessDefault(keys[0], zellijinstall.DefaultNextKey),
+			PickKey:     unlessDefault(keys[1], zellijinstall.DefaultPickKey),
+			OverseerKey: unlessDefault(keys[2], zellijinstall.DefaultOverseerKey),
+			Bundled:     bundled,
 		}
 		if bundled != nil {
-			opts.SidebarKey = unlessDefault(keys[2], zellijinstall.DefaultSidebarKey)
+			opts.SidebarKey = unlessDefault(keys[3], zellijinstall.DefaultSidebarKey)
 		}
 		return opts
 	}
@@ -193,6 +200,71 @@ func HooksGroup(env Env, harnesses []hookinstall.Harness, out io.Writer) Group {
 	}
 
 	return group
+}
+
+// SkillGroup writes the cogitator skill into the Claude home, so each Claude
+// Code session can load the guide. A machine with no Claude home gets no
+// skill: setup does not create that directory.
+func SkillGroup(claudeHome string, out io.Writer) Group {
+	const component = "Claude Code skill"
+
+	path := filepath.Join(claudeHome, "skills", "cogitator", "SKILL.md")
+	group := Group{Name: "skill"}
+
+	group.Check = func(string) []Row {
+		if info, err := os.Stat(claudeHome); err != nil || !info.IsDir() {
+			return unavailable([]string{component}, "Claude Code not found")
+		}
+
+		status, err := skillStatus(path)
+		return []Row{{Component: component, Status: status, Err: err}}
+	}
+
+	group.Install = func(_ string, _ []string, pending []Row) ([]string, error) {
+		for _, row := range pending {
+			if err := writeSkill(path); err != nil {
+				return nil, err
+			}
+			fmt.Fprintf(out, "%s: %s %s\n", row.Component, installedVerb(row.Status), path)
+		}
+
+		return nil, nil
+	}
+
+	return group
+}
+
+func writeSkill(path string) error {
+	target, err := installkit.ResolveSymlinks(path)
+	if err != nil {
+		return err
+	}
+
+	if err := installkit.WriteFileAtomic(target, []byte(overseer.SkillStub()), 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", target, err)
+	}
+
+	return nil
+}
+
+// skillStatus compares the skill file at path with the skill of this build.
+func skillStatus(path string) (installkit.Status, error) {
+	status := installkit.Status{Path: path}
+
+	current, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		status.State = installkit.Missing
+	case err != nil:
+		return installkit.Status{}, fmt.Errorf("read %s: %w", path, err)
+	case string(current) == overseer.SkillStub():
+		status.State = installkit.Current
+	default:
+		status.State = installkit.Stale
+		status.Detail = "differs from the skill of this build"
+	}
+
+	return status, nil
 }
 
 func installedVerb(status installkit.Status) string {

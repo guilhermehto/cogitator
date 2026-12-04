@@ -284,7 +284,7 @@ func (w Wizard) askKeys(in *bufio.Reader, keys []Key) []string {
 
 func (w Wizard) printFollowUps(followUps []string) {
 	fmt.Fprintln(w.Out, "\nNext:")
-	for _, followUp := range append(followUps, "Keep the cogitator TUI running: pick, next, and the sidebar read agent state from it.") {
+	for _, followUp := range append(followUps, "Keep the cogitator TUI running: pick, next, the overseer key, and the sidebar depend on it.") {
 		fmt.Fprintf(w.Out, "  %s\n", w.tilde(followUp))
 	}
 }
