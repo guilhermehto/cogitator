@@ -2,10 +2,16 @@ package ui
 
 import (
 	"context"
+	"io/fs"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
+	"github.com/guilhermehto/cogitator/internal/claudecode"
+	"github.com/guilhermehto/cogitator/internal/codex"
+	"github.com/guilhermehto/cogitator/internal/config"
 	"github.com/guilhermehto/cogitator/internal/provider"
 	"github.com/guilhermehto/cogitator/internal/records"
 	"github.com/guilhermehto/cogitator/internal/settings"
@@ -17,6 +23,9 @@ import (
 type placeHolder struct {
 	mu     sync.RWMutex
 	places map[string]records.Place
+	isSet  bool
+	// firstSet is closed by the first Set. Read it only through signal.
+	firstSet chan struct{}
 }
 
 var _ records.PlaceResolver = (*placeHolder)(nil)
@@ -27,8 +36,30 @@ func (h *placeHolder) Set(rows []settings.Row, workspaces []workspace.WorkspaceS
 	places := managedPlaces(rows, workspaces)
 
 	h.mu.Lock()
+	defer h.mu.Unlock()
+
 	h.places = places
-	h.mu.Unlock()
+	if !h.isSet {
+		h.isSet = true
+		close(h.signal())
+	}
+}
+
+// ready returns a channel that the first Set closes.
+func (h *placeHolder) ready() <-chan struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return h.signal()
+}
+
+// signal makes the channel on first use, so the zero placeHolder works. The
+// caller holds h.mu.
+func (h *placeHolder) signal() chan struct{} {
+	if h.firstSet == nil {
+		h.firstSet = make(chan struct{})
+	}
+	return h.firstSet
 }
 
 // Resolve returns the place of canonicalDir: the deepest managed directory
@@ -165,4 +196,94 @@ func recordTurnsOf(source turnSource, store *records.Store) {
 	}
 
 	source.SetTurnSink(store)
+}
+
+// placesWait is how long the catch-up waits for the first places. After it,
+// the catch-up runs and the records of that run can have no place.
+const placesWait = 10 * time.Second
+
+// catchUpRecords brings the records up to date with the transcripts on the
+// disk: the sessions that ran before the records existed or while the TUI was
+// closed. It blocks until the run ends or ctx is done, so call it on its own
+// goroutine.
+func catchUpRecords(ctx context.Context, store *records.Store, places *placeHolder, cfg *config.Config) {
+	if store == nil {
+		return
+	}
+
+	select {
+	case <-places.ready():
+	case <-time.After(placesWait):
+	case <-ctx.Done():
+		return
+	}
+
+	store.CatchUp(ctx, transcriptSources(cfg))
+}
+
+// transcriptSources lists the transcripts of the harnesses that have session
+// records.
+func transcriptSources(cfg *config.Config) []records.Source {
+	var sources []records.Source
+
+	if cfg.ClaudeCodeEnabled {
+		sources = append(sources, records.Source{
+			Paths: claudeCodeTranscripts(harnessHome(cfg.ClaudeCodeHome, ".claude")),
+			Read:  claudecode.ReadHistory,
+		})
+	}
+	if cfg.CodexEnabled {
+		sources = append(sources, records.Source{
+			Paths: codexRollouts(harnessHome(cfg.CodexHome, ".codex")),
+			Read:  codex.ReadHistory,
+		})
+	}
+	return sources
+}
+
+// harnessHome returns the configured home of a harness, else its folder in
+// the home of the user. It returns "" when that home is not known.
+func harnessHome(configured, defaultName string) string {
+	if configured != "" {
+		return configured
+	}
+
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(userHome, defaultName)
+}
+
+// claudeCodeTranscripts lists the session transcripts. The transcripts of
+// subagents are deeper in the tree, so the pattern leaves them out.
+func claudeCodeTranscripts(home string) []string {
+	if home == "" {
+		return nil
+	}
+
+	// Glob fails only on a bad pattern, and then there are no transcripts.
+	paths, _ := filepath.Glob(filepath.Join(home, "projects", "*", "*.jsonl"))
+	return paths
+}
+
+func codexRollouts(home string) []string {
+	if home == "" {
+		return nil
+	}
+
+	var paths []string
+	// The walk function returns no error, so WalkDir returns none. A
+	// directory that cannot be read is left out.
+	_ = filepath.WalkDir(filepath.Join(home, "sessions"), func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return nil
+		}
+
+		if isRollout, _ := filepath.Match("rollout-*.jsonl", entry.Name()); isRollout {
+			paths = append(paths, path)
+		}
+		return nil
+	})
+	return paths
 }

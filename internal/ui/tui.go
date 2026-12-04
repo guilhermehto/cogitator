@@ -81,6 +81,11 @@ func RunTUI(cfg *config.Config, logger *slog.Logger, version string, bellEnabled
 	}
 	mgr.Start(ctx, store)
 
+	// The sessions that ran before the records existed, or while no TUI ran,
+	// get their record from the transcripts. The run waits for the first
+	// places and stops with ctx.
+	go catchUpRecords(ctx, sessionRecords, places, cfg)
+
 	// Start the roster recorder as a distinct subscriber. It drains snapshots
 	// in its own goroutine and writes roster.json atomically off the hot path.
 	// Cancelled by the existing defer cancel() above.
