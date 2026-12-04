@@ -17,6 +17,7 @@ import (
 	"github.com/guilhermehto/cogitator/internal/config"
 	"github.com/guilhermehto/cogitator/internal/git"
 	"github.com/guilhermehto/cogitator/internal/harness"
+	"github.com/guilhermehto/cogitator/internal/launch"
 	"github.com/guilhermehto/cogitator/internal/mux"
 	"github.com/guilhermehto/cogitator/internal/pathnorm"
 	"github.com/guilhermehto/cogitator/internal/settings"
@@ -802,6 +803,16 @@ func fallbackProvider(provider, harnessKind string) string {
 	return provider
 }
 
+func (t launchTarget) launchSpec() launch.Target {
+	return launch.Target{
+		Dir:                  t.dir,
+		Name:                 t.name,
+		Harness:              t.harness,
+		HarnessAuthoritative: t.harnessAuthoritative,
+		ResumeToken:          t.resumeToken,
+	}
+}
+
 // rowLaunchTarget builds the launchTarget for a Sessions-pane worktree row,
 // preserving the window-naming and provider-fallback behaviour launchCmd and
 // launchInner had inline before the seam was extracted.
@@ -872,29 +883,7 @@ func launchForClientCmd(ops mux.Backend, target launchTarget, harnOp harnessOps,
 // override happened and empty otherwise, so callers upsert the roster only on
 // a real switch. Falls back to opencode when the harness cannot be resolved.
 func launchArgv(target launchTarget, harnOp harnessOps, defaultKind string) (argv []string, overrideKind harness.Kind) {
-	kind := harness.Kind(target.harness)
-	if kind == "" {
-		kind = harness.KindOpenCode
-	}
-	if !target.harnessAuthoritative && defaultKind != "" && harness.Kind(defaultKind) != kind {
-		kind = harness.Kind(defaultKind)
-		overrideKind = kind
-	}
-	if harnOp != nil {
-		if h, err := harnOp.Get(kind); err == nil {
-			// On an override the target's resumeToken belongs to the previous
-			// harness and is invalid for the new one; start a fresh session.
-			token := target.resumeToken
-			if overrideKind != "" {
-				token = ""
-			}
-			argv = h.LaunchArgv(target.dir, token)
-		}
-	}
-	if len(argv) == 0 {
-		argv = []string{"opencode", "--mdns", target.dir}
-	}
-	return argv, overrideKind
+	return launch.Argv(target.launchSpec(), harnOp, defaultKind)
 }
 
 func launchInner(ops mux.Backend, target launchTarget, harnOp harnessOps, mode mux.LaunchMode, defaultKind string) func() launchResultMsg {
@@ -905,71 +894,9 @@ func launchInner(ops mux.Backend, target launchTarget, harnOp harnessOps, mode m
 // an empty client selects for the current one.
 func launchInnerForClient(ops mux.Backend, target launchTarget, harnOp harnessOps, mode mux.LaunchMode, defaultKind, client string) func() launchResultMsg {
 	return func() launchResultMsg {
-		if ops == nil || !ops.Available() {
-			return launchResultMsg{dir: target.dir, err: mux.ErrNotAvailable}
-		}
-
-		dir := target.dir
-
-		// Resolve the harness argv; a configured default overrides the
-		// target's recorded harness on a cold (re)launch (overrideKind set
-		// only then, and never when harnessAuthoritative is set).
-		argv, overrideKind := launchArgv(target, harnOp, defaultKind)
-
-		// selectTarget moves the client to tmuxTarget. In session mode it
-		// switches to the session and lets tmux restore its last-active
-		// window (so you land where you left off, not always the first
-		// window). In window mode it focuses the exact tagged window.
-		selectTarget := func(tmuxTarget mux.Target) error {
-			return ops.Select(tmuxTarget, mode, client)
-		}
-
-		// Check tmux directly instead of trusting the caller's cached state.
-		// A running target can be stale if its process or tmux window died
-		// before the next discovery update, so use the same recovery path for
-		// every resumable target.
-		tmuxTarget, findErr := ops.FindWindowByDir(dir)
-		if findErr == nil {
-			// Window exists — check if the process is alive.
-			alive, aliveErr := ops.WindowProcessAlive(tmuxTarget)
-			if aliveErr != nil {
-				// Cannot determine liveness — try to select anyway.
-				return launchResultMsg{dir: dir, err: selectTarget(tmuxTarget)}
-			}
-			if alive {
-				// Process is alive — just select.
-				return launchResultMsg{dir: dir, err: selectTarget(tmuxTarget)}
-			}
-			// Process is dead — relaunch then select.
-			if err := ops.RelaunchInWindow(tmuxTarget, argv); err != nil {
-				return launchResultMsg{dir: dir, err: err}
-			}
-			return launchResultMsg{dir: dir, launched: true, harnessKind: string(overrideKind), err: selectTarget(tmuxTarget)}
-		}
-
-		// No window exists — create one and select it.
-		newTarget, err := ops.EnsureWindow(dir, target.name, argv, mode)
-		if err != nil {
-			return launchResultMsg{dir: dir, err: err}
-		}
-		return launchResultMsg{dir: dir, launched: true, harnessKind: string(overrideKind), err: selectTarget(newTarget)}
-	}
-}
-
-// worktreeAddFn selects the worktree-creation function for newWorktreeCmd: the
-// fetch-then-checkout path when fromRemote is true, the create-fresh-branch path
-// otherwise. It prefers the injected gitOp seam and falls back to the
-// package-level git functions when gitOp is nil (zero-value model in tests).
-func worktreeAddFn(gitOp gitOps, fromRemote bool) func(string, string, string) (string, error) {
-	switch {
-	case gitOp != nil && fromRemote:
-		return gitOp.FetchAndAddWorktree
-	case gitOp != nil:
-		return gitOp.AddWorktree
-	case fromRemote:
-		return git.FetchAndAddWorktree
-	default:
-		return git.AddWorktree
+		opts := launch.Options{Mode: mode, DefaultKind: defaultKind, Client: client, Focus: true}
+		res, err := launch.Jump(ops, harnOp, target.launchSpec(), opts)
+		return launchResultMsg{dir: res.Dir, launched: res.Launched, harnessKind: res.HarnessKind, err: err}
 	}
 }
 
@@ -994,41 +921,15 @@ func newWorktreeCmd(ops mux.Backend, gitOp gitOps, harnOp harnessOps, repoPath, 
 
 func newWorktreeInner(ops mux.Backend, gitOp gitOps, harnOp harnessOps, repoPath, branch, dest, harnessKind string, mode mux.LaunchMode, fromRemote bool) func() worktreeCreatedMsg {
 	return func() worktreeCreatedMsg {
-		if ops == nil || !ops.Available() {
-			return worktreeCreatedMsg{err: mux.ErrNotAvailable}
-		}
-
-		addFn := worktreeAddFn(gitOp, fromRemote)
-
-		canonDest, err := addFn(repoPath, branch, dest)
-		if err != nil {
-			return worktreeCreatedMsg{err: err}
-		}
-
-		// Resolve harness argv.
-		kind := harness.Kind(harnessKind)
-		if kind == "" {
-			kind = harness.KindOpenCode
-		}
-		var argv []string
-		if harnOp != nil {
-			if h, hErr := harnOp.Get(kind); hErr == nil {
-				argv = h.LaunchArgv(canonDest, "")
-			}
-		}
-		if len(argv) == 0 {
-			argv = []string{"opencode", "--mdns", canonDest}
-		}
-
-		windowName := filepath.Base(repoPath) + "/" + branch
-		target, err := ops.EnsureWindow(canonDest, windowName, argv, mode)
-		if err != nil {
-			return worktreeCreatedMsg{canonDest: canonDest, harnessKind: string(kind), err: err}
-		}
-		if err := ops.Select(target, mux.ModeWindow, ""); err != nil {
-			return worktreeCreatedMsg{canonDest: canonDest, harnessKind: string(kind), err: err}
-		}
-		return worktreeCreatedMsg{canonDest: canonDest, harnessKind: string(kind)}
+		res, err := launch.CreateWorktree(ops, gitOp, harnOp, launch.WorktreeRequest{
+			Repo:       repoPath,
+			Branch:     branch,
+			Dest:       dest,
+			Harness:    harnessKind,
+			Mode:       mode,
+			FromRemote: fromRemote,
+		})
+		return worktreeCreatedMsg{canonDest: res.Dir, harnessKind: res.HarnessKind, err: err}
 	}
 }
 
@@ -1210,7 +1111,7 @@ func createKey(repo, branch string) string {
 }
 
 func worktreeDest(root, repoPath, branch string) (string, error) {
-	return pathnorm.Canonical(filepath.Join(root, filepath.Base(repoPath)+"-"+branch))
+	return launch.WorktreeDest(root, repoPath, branch)
 }
 
 // addPendingCreate records an in-flight creation so injectPendingCreates can

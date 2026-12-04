@@ -15,21 +15,20 @@ package ui
 import (
 	"fmt"
 	"sort"
-	"sync"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/guilhermehto/cogitator/internal/launch"
 	"github.com/guilhermehto/cogitator/internal/settings"
 	"github.com/guilhermehto/cogitator/internal/workspace"
 )
 
-// ponytail: serialize workspace mutations process-wide; use per-workspace locks if parallel operations become necessary.
-var workspaceMutationMu sync.Mutex
-
+// workspaceMutationCmd runs cmd under the process-wide workspace mutation
+// lock, which the TUI shares with every other caller of internal/launch.
 func workspaceMutationCmd(cmd tea.Cmd) tea.Cmd {
 	return func() tea.Msg {
-		workspaceMutationMu.Lock()
-		defer workspaceMutationMu.Unlock()
+		unlock := launch.LockWorkspaces()
+		defer unlock()
 		return cmd()
 	}
 }
@@ -325,59 +324,19 @@ type wsSessionAssembledMsg struct {
 	err           error
 }
 
-// assembleWorkspaceSessionCmd loads workspaceName fresh from store, assembles
-// a new session inside it via workspace.AssembleSession — one git worktree
-// per member repo, all on one new branch — and on success persists the
-// session via store.AddSession. AssembleSession is pre-flight-then-commit and
-// rolls back its own partial work on failure, so a failure there alone leaves
-// nothing behind; but if AddSession itself then fails (e.g. a same-named
-// session was added by another writer in the interim), the just-assembled
-// worktrees would otherwise be left on disk with no matching store entry, so
-// that case is torn down explicitly (workspace.TeardownSession, best-effort)
-// before the error is returned. This is the single tea.Cmd boundary for the
+// assembleWorkspaceSessionCmd assembles and persists a new session in
+// workspaceName via launch.AssembleSession, under the workspace mutation lock.
+// It does not launch a harness. This is the single tea.Cmd boundary for the
 // whole create: no git or store access happens on the UI goroutine.
 func assembleWorkspaceSessionCmd(store storeOps, workspaceName, sessionName, harnessKind string) tea.Cmd {
 	return workspaceMutationCmd(func() tea.Msg {
-		res := wsSessionAssembledMsg{workspaceName: workspaceName, sessionName: sessionName}
-		if store == nil {
-			res.err = fmt.Errorf("workspace store is not available")
-			return res
+		session, err := launch.AssembleSession(store, workspaceName, sessionName, harnessKind)
+		return wsSessionAssembledMsg{
+			workspaceName: workspaceName,
+			sessionName:   sessionName,
+			session:       session,
+			err:           err,
 		}
-
-		workspaces, err := store.LoadWorkspaces()
-		if err != nil {
-			res.err = err
-			return res
-		}
-		ws, ok := findWorkspaceByName(workspaces, workspaceName)
-		if !ok {
-			res.err = fmt.Errorf("workspace %q does not exist", workspaceName)
-			return res
-		}
-
-		wsCfg, err := settings.LoadConfig()
-		if err != nil {
-			res.err = err
-			return res
-		}
-		root, err := settings.ResolveWorkspaceRoot(wsCfg)
-		if err != nil {
-			res.err = err
-			return res
-		}
-
-		session, err := workspace.AssembleSession(ws, root, sessionName, harnessKind)
-		if err != nil {
-			res.err = err
-			return res
-		}
-		if err := store.AddSession(workspaceName, session); err != nil {
-			_ = workspace.TeardownSession(session)
-			res.err = err
-			return res
-		}
-		res.session = session
-		return res
 	})
 }
 
