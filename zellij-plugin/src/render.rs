@@ -1,5 +1,5 @@
 use crate::app::{App, SearchKind, Status};
-use crate::feed::{abbreviate_home, base_name, Agent};
+use crate::feed::{abbreviate_home, base_name, Agent, OVERSEER_NAME};
 use std::ops::Range;
 
 // Glyphs, colours and widths mirror the TUI's Agents tab (internal/ui) so
@@ -243,19 +243,20 @@ fn render_list(app: &App, rows: usize, cols: usize, now: i64) -> Vec<String> {
     let (mut selected_line, mut selected_lines) = (0, 0);
     let blocks = match app.search() {
         Some((SearchKind::Finder, _)) => vec![Block {
-            title: "Matches",
-            style: HEADER,
+            title: Some(("Matches", HEADER)),
             rows: &visible,
         }],
-        _ => sections(agents, &visible),
+        _ => pinned_then_sections(agents, &visible),
     };
     for block in blocks {
         if !lines.is_empty() {
             lines.push(String::new());
         }
-        let count = format!(" · {}", block.rows.len());
-        let header = vec![span(block.title, block.style), span(count, DIM)];
-        lines.push(paint(&truncate(header, cols), None));
+        if let Some((title, style)) = block.title {
+            let count = format!(" · {}", block.rows.len());
+            let header = vec![span(title, style), span(count, DIM)];
+            lines.push(paint(&truncate(header, cols), None));
+        }
         for &i in block.rows {
             let mark = RowMark {
                 band: band == Some(i),
@@ -277,26 +278,33 @@ fn render_list(app: &App, rows: usize, cols: usize, now: i64) -> Vec<String> {
 }
 
 struct Block<'a> {
-    title: &'static str,
-    style: Style,
+    /// The pinned overseer has no title and so no count.
+    title: Option<(&'static str, Style)>,
     rows: &'a [usize],
 }
 
-/// Groups the visible agents into their non-empty sections. App keeps the
-/// list in section order, so each section is one run.
-fn sections<'a>(agents: &[Agent], visible: &'a [usize]) -> Vec<Block<'a>> {
-    SECTIONS
-        .into_iter()
-        .enumerate()
-        .map(|(section, (title, style))| {
-            let start = visible.partition_point(|&i| agents[i].section() < section);
-            let end = visible.partition_point(|&i| agents[i].section() <= section);
-            Block {
-                title,
-                style,
-                rows: &visible[start..end],
-            }
-        })
+/// Puts the visible overseer under no title, then groups the other visible
+/// agents into their non-empty sections. App keeps the list in that order,
+/// so the overseer and each section are one run.
+fn pinned_then_sections<'a>(agents: &[Agent], visible: &'a [usize]) -> Vec<Block<'a>> {
+    let pinned_len = visible.partition_point(|&i| agents[i].is_overseer());
+    let (pinned, sectioned) = visible.split_at(pinned_len);
+    let pinned = Block {
+        title: None,
+        rows: pinned,
+    };
+
+    let sections = SECTIONS.into_iter().enumerate().map(|(section, title)| {
+        let start = sectioned.partition_point(|&i| agents[i].section() < section);
+        let end = sectioned.partition_point(|&i| agents[i].section() <= section);
+        Block {
+            title: Some(title),
+            rows: &sectioned[start..end],
+        }
+    });
+
+    std::iter::once(pinned)
+        .chain(sections)
         .filter(|block| !block.rows.is_empty())
         .collect()
 }
@@ -411,6 +419,7 @@ fn styled_target(agent: &Agent, home: &str) -> Line {
     let lead = lead_style(agent);
 
     match agent.kind.as_str() {
+        _ if agent.is_overseer() => vec![span(OVERSEER_NAME, lead)],
         "stray" => vec![
             span(abbreviate_home(&agent.dir, home), lead),
             span(" ", PLAIN),
@@ -672,6 +681,58 @@ mod tests {
                 "Idle · 2",
                 " · /x/stopped",
                 " · /x/idle"
+            ]
+        );
+    }
+
+    fn overseer_app() -> App {
+        app_from(crate::app::tests::overseer_feed())
+    }
+
+    #[test]
+    fn overseer_row_sits_untitled_above_sections_that_do_not_count_it() {
+        assert_eq!(
+            plain_lines(&render(&overseer_app(), 20, 40, NOW))[..7],
+            [
+                format!(" {GLYPH_STOPPED} overseer"),
+                String::new(),
+                "Needs you · 1".into(),
+                " · /x/ask".into(),
+                String::new(),
+                "Idle · 1".into(),
+                " · /x/idle".into()
+            ]
+        );
+    }
+
+    #[test]
+    fn filter_keeps_a_matching_overseer_above_the_sections() {
+        let mut app = overseer_app();
+        type_keys(&mut app, "/e");
+        assert_eq!(
+            plain_lines(&render(&app, 6, 40, NOW)),
+            [
+                format!(" {GLYPH_STOPPED} overseer"),
+                String::new(),
+                "Idle · 1".into(),
+                " · /x/idle".into(),
+                "/ e".into(),
+                "enter jump  esc clear".into()
+            ]
+        );
+    }
+
+    #[test]
+    fn finder_ranks_the_overseer_among_its_matches() {
+        let mut app = overseer_app();
+        app.handle_key(Key::Ctrl('p'));
+        type_keys(&mut app, "e");
+        assert_eq!(
+            plain_lines(&render(&app, 5, 40, NOW))[..3],
+            [
+                "Matches · 2".to_string(),
+                " · /x/idle".into(),
+                format!(" {GLYPH_STOPPED} overseer")
             ]
         );
     }

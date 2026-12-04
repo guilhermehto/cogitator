@@ -7,6 +7,8 @@ pub struct Agent {
     pub id: String,
     pub dir: String,
     pub kind: String,
+    /// "overseer" for the pinned overseer agent; empty for every other.
+    pub role: String,
     pub repo: String,
     pub branch: String,
     pub workspace: String,
@@ -29,7 +31,18 @@ pub struct Agent {
     pub session_owned: bool,
 }
 
+const ROLE_OVERSEER: &str = "overseer";
+
+/// Labels the overseer's row, as the TUI's overseerName.
+pub const OVERSEER_NAME: &str = "overseer";
+
 impl Agent {
+    /// The overseer heads the list above the sections and counts in none of
+    /// them, as the TUI's pinnedAgent.
+    pub fn is_overseer(&self) -> bool {
+        self.role == ROLE_OVERSEER
+    }
+
     pub fn last_activity_secs(&self) -> Option<i64> {
         parse_rfc3339(&self.last_activity)
     }
@@ -53,6 +66,7 @@ impl Agent {
     /// label, then what the agent works in. Searches match on it.
     pub fn name(&self, home: &str) -> String {
         let target = match self.kind.as_str() {
+            _ if self.is_overseer() => OVERSEER_NAME.to_string(),
             "workspace" => format!("{}/{}", self.workspace, self.session_name),
             "stray" => format!("{} stray", abbreviate_home(&self.dir, home)),
             _ if self.branch.is_empty() => abbreviate_home(&self.dir, home),
@@ -217,7 +231,7 @@ mod tests {
 
     #[test]
     fn parses_full_agent() {
-        let input = r#"{"version":1,"home":"/h","agents":[{"id":"/a/b#s1","dir":"/a/b","kind":"worktree","repo":"r","branch":"br","workspace":"w","session_name":"s","members":["/src/api","/src/web"],"harness":"omp","title":"t","tab":"LEX-1","attention":"question","state":"running","group":"needs_you","last_activity":"2026-01-01T00:00:00Z","ordered_at":"2025-12-31T23:00:00Z","mux_session":"m","window_id":"1","pane_id":"2","session_owned":true,"extra":"x"}]}"#;
+        let input = r#"{"version":1,"home":"/h","agents":[{"id":"/a/b#s1","dir":"/a/b","kind":"worktree","role":"overseer","repo":"r","branch":"br","workspace":"w","session_name":"s","members":["/src/api","/src/web"],"harness":"omp","title":"t","tab":"LEX-1","attention":"question","state":"running","group":"needs_you","last_activity":"2026-01-01T00:00:00Z","ordered_at":"2025-12-31T23:00:00Z","mux_session":"m","window_id":"1","pane_id":"2","session_owned":true,"extra":"x"}]}"#;
         let feed = parse(input).unwrap();
         assert_eq!(feed.home, "/h");
         assert_eq!(
@@ -226,6 +240,7 @@ mod tests {
                 id: "/a/b#s1".into(),
                 dir: "/a/b".into(),
                 kind: "worktree".into(),
+                role: "overseer".into(),
                 repo: "r".into(),
                 branch: "br".into(),
                 workspace: "w".into(),
@@ -260,6 +275,16 @@ mod tests {
         let feed = parse(r#"{"version":1,"agents":[{"id":"/x"}]}"#).unwrap();
         assert_eq!(feed.agents[0].kind, "");
         assert_eq!(feed.agents[0].last_activity_secs(), None);
+    }
+
+    #[test]
+    fn only_the_overseer_role_marks_the_overseer() {
+        let feed = parse(
+            r#"{"version":1,"agents":[{"id":"/o","role":"overseer"},{"id":"/x"},{"id":"/y","role":"other"}]}"#,
+        )
+        .unwrap();
+        let overseers: Vec<bool> = feed.agents.iter().map(Agent::is_overseer).collect();
+        assert_eq!(overseers, [true, false, false]);
     }
 
     #[test]
@@ -336,5 +361,14 @@ mod tests {
             ..agent("worktree")
         };
         assert_eq!(tabbed.name(""), "LEX-1 · r·main");
+    }
+
+    #[test]
+    fn overseer_name_reads_overseer_whatever_its_folder() {
+        let overseer = Agent {
+            role: "overseer".into(),
+            ..agent("worktree")
+        };
+        assert_eq!(overseer.name("/home/me"), "overseer");
     }
 }

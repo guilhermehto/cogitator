@@ -245,15 +245,16 @@ impl App {
         false
     }
 
-    /// Agents run section by section, each oldest ordered_at first, so
-    /// whoever has waited longest sits on top and a working agent keeps its
-    /// place until it stops. Agents without a timestamp close their section
-    /// in cogitator's order.
+    /// The overseer leads whatever its state. The other agents run section
+    /// by section, each oldest ordered_at first, so whoever has waited
+    /// longest sits on top and a working agent keeps its place until it
+    /// stops. Agents without a timestamp close their section in cogitator's
+    /// order.
     /// The TUI's agentList.SetAgents (internal/ui/agentlist.go) mirrors this.
     fn set_agents(&mut self, mut agents: Vec<Agent>) {
         agents.sort_by_cached_key(|a| {
             let secs = a.ordered_at_secs();
-            (a.section(), secs.is_none(), secs)
+            (!a.is_overseer(), a.section(), secs.is_none(), secs)
         });
         let prev_index = self.selected_index();
         let still_present = self
@@ -500,6 +501,67 @@ pub(crate) mod tests {
         let mut app = App::new();
         app.apply_list_result(Some(0), json.as_bytes(), b"");
         assert_eq!(ids(&app), vec!["/working", "/done", "/stopped", "/idle"]);
+    }
+
+    pub(crate) fn overseer_feed() -> &'static str {
+        r#"{"version":1,"agents":[
+            {"id":"/x/ask","dir":"/x/ask","group":"needs_you","ordered_at":"2026-01-01T09:00:00Z"},
+            {"id":"/x/idle","dir":"/x/idle","group":"idle","ordered_at":"2026-01-01T08:00:00Z"},
+            {"id":"/data/overseer","dir":"/data/overseer","kind":"worktree","role":"overseer","state":"stopped","group":"stopped"}
+        ]}"#
+    }
+
+    fn overseer_app() -> App {
+        let mut app = App::new();
+        app.apply_list_result(Some(0), overseer_feed().as_bytes(), b"");
+        app
+    }
+
+    #[test]
+    fn overseer_leads_the_list_whatever_its_section() {
+        assert_eq!(
+            ids(&overseer_app()),
+            vec!["/data/overseer", "/x/ask", "/x/idle"]
+        );
+    }
+
+    #[test]
+    fn enter_on_the_overseer_row_focuses_the_overseer() {
+        let mut app = overseer_app();
+        app.handle_key(Key::Char('G'));
+        app.handle_key(Key::Up);
+        app.handle_key(Key::Up);
+        assert_eq!(
+            app.handle_key(Key::Enter),
+            Some(Effect::Focus {
+                agent_id: "/data/overseer".into()
+            })
+        );
+    }
+
+    #[test]
+    fn cursor_moves_between_the_overseer_and_the_sections() {
+        let mut app = overseer_app();
+        assert_eq!(selected(&app), Some("/data/overseer"));
+        app.handle_key(Key::Down);
+        assert_eq!(selected(&app), Some("/x/ask"));
+        app.handle_key(Key::Up);
+        assert_eq!(selected(&app), Some("/data/overseer"));
+    }
+
+    #[test]
+    fn finder_finds_the_overseer_by_its_name() {
+        let mut app = overseer_app();
+        app.handle_key(Key::Down);
+        app.handle_key(Key::Ctrl('p'));
+        type_keys(&mut app, "overs");
+        assert_eq!(visible_ids(&app), ["/data/overseer"]);
+        assert_eq!(
+            app.handle_key(Key::Enter),
+            Some(Effect::Focus {
+                agent_id: "/data/overseer".into()
+            })
+        );
     }
 
     #[test]
