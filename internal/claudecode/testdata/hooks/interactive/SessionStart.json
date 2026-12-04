@@ -1,0 +1,9 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "/Users/user/.claude/projects/-tmp-spike-cc/00000000-0000-4000-8000-000000000001.jsonl",
+  "cwd": "/tmp/spike/cc",
+  "scratchpad_dir": "/tmp/claude/-tmp-spike-cc/00000000-0000-4000-8000-000000000001/scratchpad",
+  "hook_event_name": "SessionStart",
+  "source": "startup",
+  "model": "claude-haiku-5-5"
+}

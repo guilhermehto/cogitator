@@ -1,0 +1,7 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000011",
+  "transcript_path": "/Users/user/.claude/projects/-tmp-spike-cc/00000000-0000-4000-8000-000000000011.jsonl",
+  "cwd": "/tmp/spike/cc",
+  "hook_event_name": "SessionStart",
+  "source": "startup"
+}

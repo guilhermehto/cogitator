@@ -1,0 +1,26 @@
+{
+  "timestamp": "2026-12-04T02:02:25.405Z",
+  "ordinal": 0,
+  "type": "session_meta",
+  "payload": {
+    "account_scoped": true,
+    "creator_user_id": "user-0007",
+    "creator_account_id": "00000000-0000-4000-8000-000000000008",
+    "session_id": "00000000-0000-4000-8000-000000000001",
+    "id": "00000000-0000-4000-8000-000000000001",
+    "timestamp": "2026-12-04T02:01:34.151Z",
+    "cwd": "/tmp/spike/cx",
+    "runtime_workspace_roots": [
+      "/tmp/spike/cx"
+    ],
+    "originator": "codex-tui",
+    "cli_version": "0.172.0",
+    "source": "cli",
+    "thread_source": "user",
+    "model_provider": "openai",
+    "history_mode": "paginated",
+    "context_window": {
+      "window_id": "00000000-0000-4000-8000-000000000009"
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000003",
+  "transcript_path": null,
+  "cwd": "/tmp/spike/cx",
+  "hook_event_name": "SessionStart",
+  "model": "gpt-5.6-luna",
+  "permission_mode": "default",
+  "source": "startup"
+}

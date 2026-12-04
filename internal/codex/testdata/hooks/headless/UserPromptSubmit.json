@@ -1,0 +1,10 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000005",
+  "turn_id": "00000000-0000-4000-8000-000000000006",
+  "transcript_path": "/Users/user/.codex/sessions/2026/12/04/rollout-2026-12-04T14-55-50-00000000-0000-4000-8000-000000000005.jsonl",
+  "cwd": "/tmp/spike/cx",
+  "hook_event_name": "UserPromptSubmit",
+  "model": "gpt-6.2-astra",
+  "permission_mode": "default",
+  "prompt": "Reply with the word ok"
+}

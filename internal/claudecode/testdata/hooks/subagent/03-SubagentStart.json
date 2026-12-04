@@ -1,0 +1,10 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "/Users/user/.claude/projects/-tmp-spike-cc/00000000-0000-4000-8000-000000000001.jsonl",
+  "cwd": "/tmp/spike/cc",
+  "scratchpad_dir": "/tmp/claude/-tmp-spike-cc/00000000-0000-4000-8000-000000000001/scratchpad",
+  "prompt_id": "00000000-0000-4000-8000-000000000004",
+  "agent_id": "a0000000000000006",
+  "agent_type": "general-purpose",
+  "hook_event_name": "SubagentStart"
+}

@@ -1,0 +1,19 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "/Users/user/.claude/projects/-tmp-spike-cc/00000000-0000-4000-8000-000000000001.jsonl",
+  "cwd": "/tmp/spike/cc",
+  "scratchpad_dir": "/tmp/claude/-tmp-spike-cc/00000000-0000-4000-8000-000000000001/scratchpad",
+  "prompt_id": "00000000-0000-4000-8000-000000000004",
+  "permission_mode": "auto",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Agent",
+  "tool_input": {
+    "description": "Read note.txt contents",
+    "prompt": "Read the file note.txt in the current working directory (/tmp/spike/cc/note.txt). Reply with its exact content and nothing else. If the file does not exist or cannot be read, say so and give the exact error.",
+    "subagent_type": "general-purpose"
+  },
+  "tool_use_id": "toolu_0005"
+}

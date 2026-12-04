@@ -1,0 +1,42 @@
+{
+  "timestamp": "2026-12-04T01:58:24.880Z",
+  "ordinal": 0,
+  "type": "session_meta",
+  "payload": {
+    "account_scoped": true,
+    "creator_user_id": "user-0005",
+    "creator_account_id": "00000000-0000-4000-8000-000000000006",
+    "session_id": "00000000-0000-4000-8000-000000000001",
+    "id": "00000000-0000-4000-8000-000000000007",
+    "forked_from_id": "00000000-0000-4000-8000-000000000001",
+    "parent_thread_id": "00000000-0000-4000-8000-000000000001",
+    "timestamp": "2026-12-04T01:58:24.879Z",
+    "cwd": "/tmp/spike/cx",
+    "runtime_workspace_roots": [
+      "/tmp/spike/cx"
+    ],
+    "originator": "codex-tui",
+    "cli_version": "0.172.0",
+    "source": {
+      "subagent": {
+        "thread_spawn": {
+          "parent_thread_id": "00000000-0000-4000-8000-000000000001",
+          "depth": 1,
+          "agent_path": "/root/reply",
+          "agent_nickname": "Locke",
+          "agent_role": null
+        }
+      }
+    },
+    "thread_source": "subagent",
+    "agent_nickname": "Locke",
+    "agent_path": "/root/reply",
+    "model_provider": "openai",
+    "history_mode": "paginated",
+    "subagent_history_start_ordinal": 22,
+    "multi_agent_version": "v2",
+    "context_window": {
+      "window_id": "00000000-0000-4000-8000-000000000008"
+    }
+  }
+}

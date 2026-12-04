@@ -1,0 +1,9 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000011",
+  "transcript_path": "/Users/user/.claude/projects/-tmp-spike-cc/00000000-0000-4000-8000-000000000011.jsonl",
+  "cwd": "/tmp/spike/cc",
+  "prompt_id": "00000000-0000-4000-8000-000000000012",
+  "permission_mode": "auto",
+  "hook_event_name": "UserPromptSubmit",
+  "prompt": "Reply with the word ok"
+}
