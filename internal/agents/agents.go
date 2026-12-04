@@ -7,6 +7,7 @@ package agents
 import (
 	"cmp"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -779,21 +780,38 @@ func pickPane(candidates []mux.Pane, harnessName string) (mux.Pane, bool) {
 }
 
 func betterPane(p, best mux.Pane, names []string) bool {
-	pRuns, bestRuns := runsHarness(p, names), runsHarness(best, names)
+	pRuns, bestRuns := CommandRunsHarness(p.Command, names), CommandRunsHarness(best.Command, names)
 	if pRuns != bestRuns {
 		return pRuns
 	}
 	return paneNumber(p.PaneID) < paneNumber(best.PaneID)
 }
 
-func runsHarness(p mux.Pane, names []string) bool {
-	command := strings.ToLower(p.Command)
-	for _, name := range names {
-		if strings.Contains(command, name) {
+// CommandRunsHarness reports whether the command line of a pane runs a
+// program that names holds. An argument can hold the name of a harness inside
+// a path (`codex resume <id> -C /home/u/company/app` holds "omp"), so a match
+// on any part of the line is wrong.
+func CommandRunsHarness(command string, names []string) bool {
+	words := strings.Fields(strings.ToLower(command))
+	for i, word := range words {
+		if canNameProgram(words, i) && slices.Contains(names, filepath.Base(word)) {
 			return true
 		}
 	}
 	return false
+}
+
+// canNameProgram reports whether words[i] can be the program of a command:
+// the first word, the word after a "--" (the wrapper `cogitator harness-exec
+// ... -- <argv>` runs that argv), or a word that is not a path. The zellij
+// backend appends the command that started a pane to the command that the
+// pane runs now, so a program can be at any word; a directory argument is a
+// path.
+func canNameProgram(words []string, i int) bool {
+	if i == 0 || words[i-1] == "--" {
+		return true
+	}
+	return !strings.ContainsRune(words[i], filepath.Separator)
 }
 
 // harnessNames are the lowercased kind and launch binary of harnessName: a

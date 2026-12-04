@@ -373,6 +373,42 @@ func TestFindWindowByDir_PrefersHarnessPane(t *testing.T) {
 	}
 }
 
+func TestFindWindowByDir_IgnoresHarnessNameInsideAnArgumentPath(t *testing.T) {
+	raw, _ := canonicalTempDir(t)
+	r := &fakeRunner{responses: map[string]string{"list-panes": panesJSON(t,
+		paneFixture{ID: 1, Tab: 1, Command: "nvim /home/u/company/app/main.go", Cwd: raw},
+		paneFixture{ID: 5, Tab: 3, Command: "codex resume abc -C /home/u/company/app", Cwd: raw},
+	)}}
+
+	got, err := newBackend(t, r).FindWindowByDir(raw)
+	if err != nil {
+		t.Fatalf("FindWindowByDir: %v", err)
+	}
+	if want := mux.Target(ownSession(t) + ":3"); got != want {
+		t.Errorf("FindWindowByDir = %q, want harness tab %q", got, want)
+	}
+}
+
+func TestFindWindowByDir_PrefersPaneStartedThroughTheLaunchWrapper(t *testing.T) {
+	raw, _ := canonicalTempDir(t)
+	r := &fakeRunner{responses: map[string]string{"list-panes": panesJSON(t,
+		paneFixture{ID: 0, Tab: 0, Command: "/bin/zsh", Cwd: raw},
+		paneFixture{
+			ID: 1, Tab: 1, Cwd: raw,
+			Command: "node /opt/tools/cli.js --session-id x",
+			Started: "cogitator harness-exec --input-file /tmp/cogitator-launch-1 -- claude --session-id x",
+		},
+	)}}
+
+	got, err := newBackend(t, r).FindWindowByDir(raw)
+	if err != nil {
+		t.Fatalf("FindWindowByDir: %v", err)
+	}
+	if want := mux.Target(ownSession(t) + ":1"); got != want {
+		t.Errorf("FindWindowByDir = %q, want harness tab %q", got, want)
+	}
+}
+
 func TestFindWindowByDir_PrefersPaneStartedAsHarnessOverShell(t *testing.T) {
 	raw, _ := canonicalTempDir(t)
 	r := &fakeRunner{responses: map[string]string{"list-panes": panesJSON(t,

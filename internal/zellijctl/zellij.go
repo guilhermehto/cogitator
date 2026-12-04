@@ -26,6 +26,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/guilhermehto/cogitator/internal/agents"
 	"github.com/guilhermehto/cogitator/internal/harness"
 	"github.com/guilhermehto/cogitator/internal/mux"
 	"github.com/guilhermehto/cogitator/internal/pathnorm"
@@ -792,14 +793,7 @@ func (p pane) runsHarness() bool {
 	if p.dead {
 		return false
 	}
-
-	command := strings.ToLower(p.command)
-	for _, name := range harnessNames() {
-		if strings.Contains(command, name) {
-			return true
-		}
-	}
-	return false
+	return agents.CommandRunsHarness(p.command, harnessNames())
 }
 
 // panes lists the terminal panes of every live session, cogitator's own

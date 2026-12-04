@@ -337,6 +337,54 @@ func TestBuildStrayPrefersClaudePaneOverShellInZellij(t *testing.T) {
 	}
 }
 
+func TestBuildStrayIgnoresHarnessNameInsideAnArgumentPath(t *testing.T) {
+	live := []state.SessionView{{SessionID: "x", Directory: "/stray", Source: state.SourceLive, Provider: "omp", LastActivity: ago(time.Minute)}}
+	panes := []mux.Pane{
+		{PaneID: "dev:terminal_1", WindowID: "dev:0", SessionID: "dev", Cwd: "/stray", Command: "codex resume abc -C /home/u/company/app"},
+		{PaneID: "dev:terminal_2", WindowID: "dev:1", SessionID: "dev", Cwd: "/stray", Command: "omp"},
+	}
+
+	got := build(Input{Live: live, Panes: panes})
+	if got[0].PaneID != "dev:terminal_2" {
+		t.Fatalf("pane = %s, want the omp pane dev:terminal_2", got[0].PaneID)
+	}
+}
+
+func TestCommandRunsHarnessMatchesTheProgramOfTheCommand(t *testing.T) {
+	tests := []struct {
+		name    string
+		command string
+		want    []string
+	}{
+		{name: "directory argument holds another harness name inside a word", command: "codex resume abc -C /home/u/company/app", want: []string{"codex"}},
+		{name: "directory argument starts with another harness name", command: "opencode --mdns /src/claude-tools", want: []string{"opencode"}},
+		{name: "directory argument is named as another harness", command: "opencode --mdns /src/claude", want: []string{"opencode"}},
+		{name: "wrapper runs the harness", command: "cogitator harness-exec --input-file /tmp/cogitator-launch-1 -- claude --session-id x", want: []string{"claude-code"}},
+		{name: "wrapper runs the harness by path", command: "/usr/local/bin/cogitator harness-exec --input-file /tmp/cogitator-launch-1 -- /opt/bin/codex resume abc", want: []string{"codex"}},
+		{name: "program by path", command: "/opt/homebrew/bin/claude --resume abc", want: []string{"claude-code"}},
+		{name: "program in upper case", command: "OMP", want: []string{"omp"}},
+		{name: "zellij pane started as the harness runs node", command: "node /opt/tools/cli.js claude", want: []string{"claude-code"}},
+		{name: "shell", command: "/bin/zsh", want: nil},
+		{name: "editor on a file below a harness name", command: "nvim /src/codex/main.go", want: nil},
+		{name: "empty command", command: "", want: nil},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			for _, kind := range []string{"claude-code", "codex", "omp", "opencode"} {
+				if CommandRunsHarness(tc.command, harnessNames(kind)) {
+					got = append(got, kind)
+				}
+			}
+
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("harnesses of %q = %v, want %v", tc.command, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestBuildStrayFallsBackToLowestPaneID(t *testing.T) {
 	live := []state.SessionView{{SessionID: "x", Directory: "/stray", Source: state.SourceLive, LastActivity: ago(time.Minute)}}
 	panes := []mux.Pane{
