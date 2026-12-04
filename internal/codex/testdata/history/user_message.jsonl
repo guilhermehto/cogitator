@@ -1,0 +1,74 @@
+{"timestamp":"2026-12-04T11:00:00.000Z","type":"session_meta","payload":{"id":"00000000-0000-4000-8000-000000000011","timestamp":"2026-12-04T10:59:30.000Z","cwd":"/tmp/history/project","originator":"codex-tui","cli_version":"0.135.0","source":"cli","thread_source":"user","model_provider":"openai","base_instructions":{"text":"Neutral base instructions."}}}
+{"timestamp":"2026-12-04T11:00:00.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"00000000-0000-4000-8000-000000000020","started_at":0,"model_context_window":0,"collaboration_mode_kind":"default"}}
+{"timestamp":"2026-12-04T11:00:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"First prompt: list the files."}]}}
+{"timestamp":"2026-12-04T11:00:00.000Z","type":"turn_context","payload":{"turn_id":"00000000-0000-4000-8000-000000000020","cwd":"/tmp/history/project","approval_policy":"on-request","sandbox_policy":{"type":"read-only"},"model":"neutral-model","summary":"auto"}}
+{"timestamp":"2026-12-04T11:00:01.000Z","type":"event_msg","payload":{"type":"user_message","message":"First prompt: list the files.","images":[],"local_images":[],"text_elements":[]}}
+{"timestamp":"2026-12-04T11:00:03.000Z","type":"response_item","payload":{"type":"reasoning","summary":[],"content":null,"encrypted_content":"neutral"}}
+{"timestamp":"2026-12-04T11:00:05.000Z","type":"event_msg","payload":{"type":"agent_message","message":"I list the files now.","phase":"commentary","memory_citation":null}}
+{"timestamp":"2026-12-04T11:00:05.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"I list the files now."}],"phase":"commentary"}}
+{"timestamp":"2026-12-04T11:00:06.000Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"ls\"}","call_id":"call_neutral"}}
+{"timestamp":"2026-12-04T11:00:07.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_neutral","output":"neutral output"}}
+{"timestamp":"2026-12-04T11:00:08.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2},"model_context_window":0},"rate_limits":null}}
+{"timestamp":"2026-12-04T11:00:20.000Z","type":"event_msg","payload":{"type":"agent_message","message":"First answer.","phase":"final_answer","memory_citation":null}}
+{"timestamp":"2026-12-04T11:00:20.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"First answer."}],"phase":"final_answer"}}
+{"timestamp":"2026-12-04T11:00:21.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"00000000-0000-4000-8000-000000000020","last_agent_message":"First answer.","completed_at":0,"duration_ms":0,"time_to_first_token_ms":0}}
+{"timestamp":"2026-12-04T11:01:00.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"00000000-0000-4000-8000-000000000021","started_at":0,"model_context_window":0,"collaboration_mode_kind":"default"}}
+{"timestamp":"2026-12-04T11:01:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"/review the last change"}]}}
+{"timestamp":"2026-12-04T11:01:00.000Z","type":"turn_context","payload":{"turn_id":"00000000-0000-4000-8000-000000000021","cwd":"/tmp/history/project","approval_policy":"on-request","sandbox_policy":{"type":"read-only"},"model":"neutral-model","summary":"auto"}}
+{"timestamp":"2026-12-04T11:01:01.000Z","type":"event_msg","payload":{"type":"user_message","message":"/review the last change","images":[],"local_images":[],"text_elements":[]}}
+{"timestamp":"2026-12-04T11:01:03.000Z","type":"response_item","payload":{"type":"reasoning","summary":[],"content":null,"encrypted_content":"neutral"}}
+{"timestamp":"2026-12-04T11:01:08.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2},"model_context_window":0},"rate_limits":null}}
+{"timestamp":"2026-12-04T11:01:20.000Z","type":"event_msg","payload":{"type":"agent_message","message":"Second answer.","phase":"final_answer","memory_citation":null}}
+{"timestamp":"2026-12-04T11:01:20.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Second answer."}],"phase":"final_answer"}}
+{"timestamp":"2026-12-04T11:01:21.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"00000000-0000-4000-8000-000000000021","last_agent_message":"Second answer.","completed_at":0,"duration_ms":0,"time_to_first_token_ms":0}}
+{"timestamp":"2026-12-04T11:02:00.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"00000000-0000-4000-8000-000000000022","started_at":0,"model_context_window":0,"collaboration_mode_kind":"default"}}
+{"timestamp":"2026-12-04T11:02:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"$neutral-skill third prompt"}]}}
+{"timestamp":"2026-12-04T11:02:00.000Z","type":"turn_context","payload":{"turn_id":"00000000-0000-4000-8000-000000000022","cwd":"/tmp/history/project","approval_policy":"on-request","sandbox_policy":{"type":"read-only"},"model":"neutral-model","summary":"auto"}}
+{"timestamp":"2026-12-04T11:02:01.000Z","type":"event_msg","payload":{"type":"user_message","message":"$neutral-skill third prompt","images":[],"local_images":[],"text_elements":[]}}
+{"timestamp":"2026-12-04T11:02:03.000Z","type":"response_item","payload":{"type":"reasoning","summary":[],"content":null,"encrypted_content":"neutral"}}
+{"timestamp":"2026-12-04T11:02:08.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2},"model_context_window":0},"rate_limits":null}}
+{"timestamp":"2026-12-04T11:02:20.000Z","type":"event_msg","payload":{"type":"agent_message","message":"Third answer.","phase":"final_answer","memory_citation":null}}
+{"timestamp":"2026-12-04T11:02:20.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Third answer."}],"phase":"final_answer"}}
+{"timestamp":"2026-12-04T11:02:21.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"00000000-0000-4000-8000-000000000022","last_agent_message":"Third answer.","completed_at":0,"duration_ms":0,"time_to_first_token_ms":0}}
+{"timestamp":"2026-12-04T11:03:00.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"00000000-0000-4000-8000-000000000023","started_at":0,"model_context_window":0,"collaboration_mode_kind":"default"}}
+{"timestamp":"2026-12-04T11:03:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Fourth prompt."}]}}
+{"timestamp":"2026-12-04T11:03:00.000Z","type":"turn_context","payload":{"turn_id":"00000000-0000-4000-8000-000000000023","cwd":"/tmp/history/project","approval_policy":"on-request","sandbox_policy":{"type":"read-only"},"model":"neutral-model","summary":"auto"}}
+{"timestamp":"2026-12-04T11:03:01.000Z","type":"event_msg","payload":{"type":"user_message","message":"Fourth prompt.","images":[],"local_images":[],"text_elements":[]}}
+{"timestamp":"2026-12-04T11:03:03.000Z","type":"response_item","payload":{"type":"reasoning","summary":[],"content":null,"encrypted_content":"neutral"}}
+{"timestamp":"2026-12-04T11:03:08.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2},"model_context_window":0},"rate_limits":null}}
+{"timestamp":"2026-12-04T11:03:20.000Z","type":"event_msg","payload":{"type":"agent_message","message":"Fourth answer.","phase":"final_answer","memory_citation":null}}
+{"timestamp":"2026-12-04T11:03:20.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Fourth answer."}],"phase":"final_answer"}}
+{"timestamp":"2026-12-04T11:03:21.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"00000000-0000-4000-8000-000000000023","last_agent_message":"Fourth answer.","completed_at":0,"duration_ms":0,"time_to_first_token_ms":0}}
+{"timestamp":"2026-12-04T11:04:00.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"00000000-0000-4000-8000-000000000024","started_at":0,"model_context_window":0,"collaboration_mode_kind":"default"}}
+{"timestamp":"2026-12-04T11:04:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Fifth prompt."}]}}
+{"timestamp":"2026-12-04T11:04:00.000Z","type":"turn_context","payload":{"turn_id":"00000000-0000-4000-8000-000000000024","cwd":"/tmp/history/project","approval_policy":"on-request","sandbox_policy":{"type":"read-only"},"model":"neutral-model","summary":"auto"}}
+{"timestamp":"2026-12-04T11:04:01.000Z","type":"event_msg","payload":{"type":"user_message","message":"Fifth prompt.","images":[],"local_images":[],"text_elements":[]}}
+{"timestamp":"2026-12-04T11:04:03.000Z","type":"response_item","payload":{"type":"reasoning","summary":[],"content":null,"encrypted_content":"neutral"}}
+{"timestamp":"2026-12-04T11:04:08.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2},"model_context_window":0},"rate_limits":null}}
+{"timestamp":"2026-12-04T11:04:20.000Z","type":"event_msg","payload":{"type":"agent_message","message":"Fifth answer.","phase":"final_answer","memory_citation":null}}
+{"timestamp":"2026-12-04T11:04:20.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Fifth answer."}],"phase":"final_answer"}}
+{"timestamp":"2026-12-04T11:04:21.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"00000000-0000-4000-8000-000000000024","last_agent_message":"Fifth answer.","completed_at":0,"duration_ms":0,"time_to_first_token_ms":0}}
+{"timestamp":"2026-12-04T11:05:00.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"00000000-0000-4000-8000-000000000025","started_at":0,"model_context_window":0,"collaboration_mode_kind":"default"}}
+{"timestamp":"2026-12-04T11:05:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Sixth prompt."}]}}
+{"timestamp":"2026-12-04T11:05:00.000Z","type":"turn_context","payload":{"turn_id":"00000000-0000-4000-8000-000000000025","cwd":"/tmp/history/project","approval_policy":"on-request","sandbox_policy":{"type":"read-only"},"model":"neutral-model","summary":"auto"}}
+{"timestamp":"2026-12-04T11:05:01.000Z","type":"event_msg","payload":{"type":"user_message","message":"Sixth prompt.","images":[],"local_images":[],"text_elements":[]}}
+{"timestamp":"2026-12-04T11:05:03.000Z","type":"response_item","payload":{"type":"reasoning","summary":[],"content":null,"encrypted_content":"neutral"}}
+{"timestamp":"2026-12-04T11:05:05.000Z","type":"event_msg","payload":{"type":"agent_message","message":"Commentary before the stop.","phase":"commentary","memory_citation":null}}
+{"timestamp":"2026-12-04T11:05:05.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Commentary before the stop."}],"phase":"commentary"}}
+{"timestamp":"2026-12-04T11:05:06.000Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"ls\"}","call_id":"call_neutral"}}
+{"timestamp":"2026-12-04T11:05:07.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_neutral","output":"neutral output"}}
+{"timestamp":"2026-12-04T11:05:08.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2},"model_context_window":0},"rate_limits":null}}
+{"timestamp":"2026-12-04T11:05:10.000Z","type":"event_msg","payload":{"type":"turn_aborted","turn_id":"00000000-0000-4000-8000-000000000025","reason":"interrupted","completed_at":0,"duration_ms":0}}
+{"timestamp":"2026-12-04T11:06:00.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"00000000-0000-4000-8000-000000000026","started_at":0,"model_context_window":0,"collaboration_mode_kind":"default"}}
+{"timestamp":"2026-12-04T11:06:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Seventh prompt: write the summary."}]}}
+{"timestamp":"2026-12-04T11:06:00.000Z","type":"turn_context","payload":{"turn_id":"00000000-0000-4000-8000-000000000026","cwd":"/tmp/history/project","approval_policy":"on-request","sandbox_policy":{"type":"read-only"},"model":"neutral-model","summary":"auto"}}
+{"timestamp":"2026-12-04T11:06:01.000Z","type":"event_msg","payload":{"type":"user_message","message":"Seventh prompt: write the summary.","images":[],"local_images":[],"text_elements":[]}}
+{"timestamp":"2026-12-04T11:06:03.000Z","type":"response_item","payload":{"type":"reasoning","summary":[],"content":null,"encrypted_content":"neutral"}}
+{"timestamp":"2026-12-04T11:06:05.000Z","type":"event_msg","payload":{"type":"agent_message","message":"I write the summary now.","phase":"commentary","memory_citation":null}}
+{"timestamp":"2026-12-04T11:06:05.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"I write the summary now."}],"phase":"commentary"}}
+{"timestamp":"2026-12-04T11:06:06.000Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"ls\"}","call_id":"call_neutral"}}
+{"timestamp":"2026-12-04T11:06:07.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_neutral","output":"neutral output"}}
+{"timestamp":"2026-12-04T11:06:08.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2},"model_context_window":0},"rate_limits":null}}
+{"timestamp":"2026-12-04T11:06:20.000Z","type":"event_msg","payload":{"type":"agent_message","message":"Final answer: the summary is ready.","phase":"final_answer","memory_citation":null}}
+{"timestamp":"2026-12-04T11:06:20.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Final answer: the summary is ready."}],"phase":"final_answer"}}
+{"timestamp":"2026-12-04T11:06:21.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"00000000-0000-4000-8000-000000000026","last_agent_message":"Final answer: the summary is ready.","completed_at":0,"duration_ms":0,"time_to_first_token_ms":0}}
