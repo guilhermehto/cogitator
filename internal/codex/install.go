@@ -22,6 +22,7 @@ var HookEvents = []installkit.HookEvent{
 	{Name: "PostToolUse", Matcher: "*"},
 	{Name: "PermissionRequest", Matcher: "*"},
 	{Name: "Stop"},
+	{Name: "SessionEnd"},
 }
 
 // HomeDir is the Codex home directory: codexHome when set, else ~/.codex.

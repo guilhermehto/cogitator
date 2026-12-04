@@ -64,11 +64,29 @@ func writeFile(t *testing.T, path, content string) {
 	}
 }
 
-// everyEventRunning is a hooks.json whose six events each run command.
+// eventsBeforeSessionEnd is the hook set cogitator installed before it
+// listened to SessionEnd.
+var eventsBeforeSessionEnd = []installkit.HookEvent{
+	{Name: "SessionStart"},
+	{Name: "UserPromptSubmit"},
+	{Name: "PreToolUse", Matcher: "*"},
+	{Name: "PostToolUse", Matcher: "*"},
+	{Name: "PermissionRequest", Matcher: "*"},
+	{Name: "Stop"},
+}
+
+// everyEventRunning is a hooks.json whose current events each run command.
 func everyEventRunning(t *testing.T, command string) string {
 	t.Helper()
+
+	return eventsRunning(t, codex.HookEvents, command)
+}
+
+// eventsRunning is a hooks.json whose given events each run command.
+func eventsRunning(t *testing.T, events []installkit.HookEvent, command string) string {
+	t.Helper()
 	hooks := map[string]any{}
-	for _, event := range codex.HookEvents {
+	for _, event := range events {
 		group := map[string]any{"hooks": []any{map[string]string{"type": "command", "command": command}}}
 		if event.Matcher != "" {
 			group["matcher"] = event.Matcher
@@ -116,6 +134,40 @@ func TestInstallHooks_CreatesHooksFile(t *testing.T) {
 		t.Errorf("status = %+v, want missing at %s", status, path)
 	}
 	assertEveryEventRuns(t, path, "/opt/cog codex-hook")
+}
+
+func TestInstallHooks_WiresSessionEnd(t *testing.T) {
+	codexHome := t.TempDir()
+	path := filepath.Join(codexHome, "hooks.json")
+
+	if _, err := codex.InstallHooks(codexHome, "/opt/cog", false); err != nil {
+		t.Fatalf("InstallHooks: %v", err)
+	}
+
+	got := hookCommands(t, path)["SessionEnd"]
+	if len(got) != 1 || got[0] != "/opt/cog codex-hook" {
+		t.Errorf("SessionEnd = %q, want exactly [%q]", got, "/opt/cog codex-hook")
+	}
+}
+
+func TestInstallHooks_AddsSessionEndToOlderHookSet(t *testing.T) {
+	codexHome := t.TempDir()
+	path := filepath.Join(codexHome, "hooks.json")
+	writeFile(t, path, eventsRunning(t, eventsBeforeSessionEnd, "/opt/cog codex-hook"))
+
+	before, err := codex.CheckHooks(codexHome, "/opt/cog")
+	if err != nil || before.State != installkit.Stale {
+		t.Fatalf("CheckHooks = %+v, %v; want stale", before, err)
+	}
+
+	if _, err := codex.InstallHooks(codexHome, "/opt/cog", false); err != nil {
+		t.Fatalf("InstallHooks: %v", err)
+	}
+
+	assertEveryEventRuns(t, path, "/opt/cog codex-hook")
+	if wired := len(hookCommands(t, path)); wired != len(codex.HookEvents) {
+		t.Errorf("hooks.json wires %d events, want %d", wired, len(codex.HookEvents))
+	}
 }
 
 func TestInstallHooks_RerunIsByteIdenticalAndKeepsOtherHooks(t *testing.T) {

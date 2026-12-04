@@ -1,10 +1,14 @@
 package codex_test
 
 import (
+	"bytes"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/guilhermehto/cogitator/internal/codex"
 )
@@ -98,6 +102,19 @@ func TestParseHookEvent_EventMapping(t *testing.T) {
 			wantSessionID: "s4",
 		},
 		{
+			name:          "SessionEnd PascalCase",
+			json:          `{"hook_event_name":"SessionEnd","session_id":"s14","cwd":"/tmp/e","reason":"other"}`,
+			wantEvent:     "session_end",
+			wantSessionID: "s14",
+			wantCWD:       "/tmp/e",
+		},
+		{
+			name:          "session_end snake_case",
+			json:          `{"hook_event_name":"session_end","session_id":"s15"}`,
+			wantEvent:     "session_end",
+			wantSessionID: "s15",
+		},
+		{
 			name:          "PermissionRequest PascalCase",
 			json:          `{"hook_event_name":"PermissionRequest","session_id":"s5","cwd":"/tmp/c"}`,
 			wantEvent:     "permission_request",
@@ -189,4 +206,55 @@ func TestParseHookEvent_MalformedJSON(t *testing.T) {
 	if err == nil {
 		t.Error("ParseHookEvent(malformed): expected error, got nil")
 	}
+}
+
+// TestSendHook_ProviderAcceptsInteractiveSessionEnd sends the SessionEnd
+// payload of a real interactive Codex session down the hook path: the sender,
+// the socket, and the provider's frame handler.
+func TestSendHook_ProviderAcceptsInteractiveSessionEnd(t *testing.T) {
+	const sessionID = "00000000-0000-4000-8000-000000000001"
+
+	payload, err := os.ReadFile(filepath.Join("testdata", "hooks", "interactive", "SessionEnd.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("XDG_RUNTIME_DIR", shortXDGDir(t))
+	p := codex.NewProvider(t.TempDir(), 10*time.Second, 30*time.Minute, nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	sink := &hookSink{}
+	done := make(chan error, 1)
+	go func() { done <- p.Start(ctx, sink) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		err := codex.SendHook(ctx, bytes.NewReader(payload))
+		if err == nil {
+			break
+		}
+
+		listenerStarting := errors.Is(err, codex.ErrListenerUnavailable) && time.Now().Before(deadline)
+		if !listenerStarting {
+			t.Fatalf("SendHook: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	for time.Now().Before(deadline) {
+		if update, ok := sink.latestForSession(sessionID); ok {
+			if update.Directory != "/tmp/spike/cx" {
+				t.Errorf("Directory = %q, want /tmp/spike/cx", update.Directory)
+			}
+
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	t.Fatal("the provider emitted no update for the SessionEnd frame")
 }

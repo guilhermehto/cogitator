@@ -67,8 +67,11 @@ func ReadFrame(r io.Reader) ([]byte, error) {
 // logical field so that a single correction here fixes all callers.
 //
 // Confirmed event names (snake_case wire): session_start, user_prompt_submit,
-// pre_tool_use, post_tool_use, permission_request, stopped, notification.
-// PascalCase aliases (SessionStart, Stop, …) are also accepted.
+// pre_tool_use, post_tool_use, permission_request, stopped, notification,
+// session_end. PascalCase aliases (SessionStart, Stop, …) are also accepted.
+//
+// session_end comes from interactive Codex only (codex-cli 0.172.0); codex
+// exec fires none. See testdata/hooks/README.md.
 type HookEvent struct {
 	// EventName is the normalised event name (snake_case).
 	EventName string
@@ -103,6 +106,8 @@ var hookEventNames = map[string]string{
 	"notification":       "notification",
 	"Stop":               "stopped",
 	"stopped":            "stopped",
+	"SessionEnd":         "session_end",
+	"session_end":        "session_end",
 }
 
 // ParseHookEvent parses a raw hook JSON payload into a HookEvent.
