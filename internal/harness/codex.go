@@ -11,6 +11,9 @@ package harness
 //   - Fresh launch (empty token): argv = ["codex"]
 //   - Resume a specific session (non-empty token = session UUID from roster):
 //     argv = ["codex", "resume", "<token>"]
+//   - New session with a first prompt: argv = ["codex", "--", "<prompt>"]
+//     (testdata/launch/README.md). Codex takes no session ID and no name at
+//     launch.
 //
 // Note: `codex resume --last` resumes the most-recent session in the CWD, but
 // cogitator uses empty-token = fresh launch by convention; the roster supplies
@@ -37,7 +40,7 @@ func (codexHarness) Kind() Kind { return KindCodex }
 // (internal/codex/provider.go) provides real-time attention signals via the
 // cogitator codex-hook IPC bridge.
 func (codexHarness) Capabilities() Capabilities {
-	return Capabilities{LiveStatus: true}
+	return Capabilities{LiveStatus: true, FirstPrompt: true}
 }
 
 // LaunchArgv returns the argv to launch or resume Codex in worktree.
@@ -53,4 +56,11 @@ func (codexHarness) LaunchArgv(_ string, token ResumeToken) []string {
 		return []string{"codex", "resume", token}
 	}
 	return []string{"codex"}
+}
+
+// LaunchArgvWith returns the argv that starts a new Codex session with the
+// first prompt of spec. Codex chooses the session ID itself, so the returned
+// ID is empty.
+func (codexHarness) LaunchArgvWith(_ string, spec LaunchSpec) (argv []string, sessionID string) {
+	return appendPrompt([]string{"codex"}, spec.Prompt), ""
 }

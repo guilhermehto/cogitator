@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/x/term"
@@ -23,6 +24,7 @@ import (
 	"github.com/guilhermehto/cogitator/internal/hookinstall"
 	"github.com/guilhermehto/cogitator/internal/hookipc"
 	"github.com/guilhermehto/cogitator/internal/installkit"
+	"github.com/guilhermehto/cogitator/internal/launch"
 	"github.com/guilhermehto/cogitator/internal/logging"
 	"github.com/guilhermehto/cogitator/internal/omp"
 	"github.com/guilhermehto/cogitator/internal/settings"
@@ -63,7 +65,7 @@ type subcommand struct {
 	run  func(args []string)
 }
 
-// subcommands lists every first word cogitator accepts. `<harness>-hook
+// subcommands lists every first word cogitator offers to a user. `<harness>-hook
 // install` wires one harness and `hooks install` every harness found; the bare
 // `<harness>-hook` forwards a hook event from stdin.
 func subcommands() []subcommand {
@@ -81,10 +83,19 @@ func subcommands() []subcommand {
 	}
 }
 
+// hiddenSubcommands are routed but not listed: only a command line that
+// cogitator wrote itself calls them.
+func hiddenSubcommands() []subcommand {
+	return []subcommand{
+		{launch.HarnessExecCommand, runHarnessExecCommand},
+	}
+}
+
 // program holds everything a command line can reach, so a test can route one
 // without starting a TUI.
 type program struct {
 	subcommands []subcommand
+	hidden      []subcommand
 	stdout      io.Writer
 	stderr      io.Writer
 	// interactive reports whether stdin and stdout are both terminals.
@@ -97,6 +108,7 @@ type program struct {
 func main() {
 	cogitator := program{
 		subcommands: subcommands(),
+		hidden:      hiddenSubcommands(),
 		stdout:      os.Stdout,
 		stderr:      os.Stderr,
 		interactive: stdioIsTerminal,
@@ -193,7 +205,7 @@ func (p program) run(args []string) int {
 // runSubcommand runs the subcommand called name. An unknown word is refused
 // instead of falling through to the TUI, which would evict the running one.
 func (p program) runSubcommand(name string, args []string) int {
-	for _, sub := range p.subcommands {
+	for _, sub := range slices.Concat(p.subcommands, p.hidden) {
 		if sub.name == name {
 			sub.run(args)
 			return exitOK

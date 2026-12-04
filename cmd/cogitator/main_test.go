@@ -34,6 +34,7 @@ func newTestProgram(t *testing.T, interactive bool) (program, *entryCalls, *prog
 	out := &programOutput{}
 	p := program{
 		subcommands: subcommands(),
+		hidden:      hiddenSubcommands(),
 		stdout:      &out.stdout,
 		stderr:      &out.stderr,
 		interactive: func() bool { return interactive },
@@ -130,6 +131,32 @@ func TestRunsKnownSubcommandWithItsArguments(t *testing.T) {
 	}
 	if calls.tui != 0 {
 		t.Errorf("TUI started %d times, want 0", calls.tui)
+	}
+}
+
+func TestRoutesHarnessExecWithoutListingIt(t *testing.T) {
+	p, calls, out := newTestProgram(t, false)
+	row := slices.IndexFunc(p.hidden, func(sub subcommand) bool { return sub.name == "harness-exec" })
+	if row < 0 {
+		t.Fatalf("hidden subcommands = %v, want harness-exec", p.hidden)
+	}
+	// The real handler replaces the process, so only the route is under test.
+	p.hidden[row].run = func(args []string) {
+		calls.subcommand = append(calls.subcommand, args)
+	}
+	harnessExecArgs := []string{"--input-file", "/tmp/launch-file", "--", "claude", "--"}
+
+	routedCode := p.run(append([]string{"harness-exec"}, harnessExecArgs...))
+	unknownCode := p.run([]string{"sesions"})
+
+	if routedCode != 0 || len(calls.subcommand) != 1 || !slices.Equal(calls.subcommand[0], harnessExecArgs) {
+		t.Errorf("exit code = %d, handler calls = %v, want 0 and one call with %v", routedCode, calls.subcommand, harnessExecArgs)
+	}
+	if calls.tui != 0 {
+		t.Errorf("TUI started %d times, want 0", calls.tui)
+	}
+	if stderr := out.stderr.String(); unknownCode != 2 || strings.Contains(stderr, "harness-exec") {
+		t.Errorf("unknown command: exit code = %d, stderr = %q, want 2 and no harness-exec in the list", unknownCode, stderr)
 	}
 }
 

@@ -5,6 +5,9 @@
 package launch
 
 import (
+	"errors"
+	"fmt"
+
 	"github.com/guilhermehto/cogitator/internal/harness"
 	"github.com/guilhermehto/cogitator/internal/mux"
 )
@@ -38,7 +41,16 @@ type Options struct {
 	// Focus is true for every caller today. Jump moves the focus regardless
 	// of its value: a launch that keeps the focus is not implemented yet.
 	Focus bool
+	// Spec starts a new session with a first prompt, a session ID or a name.
+	// It takes effect only when the harness is launched: a window whose
+	// harness still runs is selected as it is, and Result.Launched stays
+	// false. The zero value launches as a jump always did.
+	Spec harness.LaunchSpec
 }
+
+// ErrSpecNeedsNewSession reports a launch spec for a target that resumes a
+// session. A spec describes a new session, so neither side can win silently.
+var ErrSpecNeedsNewSession = errors.New("launch: a launch spec cannot resume a session")
 
 // Result reports what a launch did. It is valid together with a non-nil
 // error: a failure after a partial success keeps the fields of the steps that
@@ -49,9 +61,14 @@ type Result struct {
 	// HarnessKind is the harness that CreateWorktree launched. Jump sets it
 	// only when a configured default overrode the target's recorded harness.
 	HarnessKind string
-	SessionID   string
-	Window      mux.Target
-	FocusMoved  bool
+	// SessionID is the session ID that the launch fixed through Options.Spec.
+	// It is empty when the harness chooses its own ID.
+	SessionID string
+	// PromptFile is the one-shot file that holds the first prompt until the
+	// pane command takes it. It is empty for a launch with no prompt.
+	PromptFile string
+	Window     mux.Target
+	FocusMoved bool
 }
 
 // Argv resolves the harness launch argv for target. A configured,
@@ -60,20 +77,86 @@ type Result struct {
 // override happened and empty otherwise, so callers upsert the roster only on
 // a real switch. Falls back to opencode when the harness cannot be resolved.
 func Argv(target Target, harnesses Harnesses, defaultKind string) (argv []string, overrideKind harness.Kind) {
-	kind := kindOrOpenCode(target.Harness)
-	if !target.HarnessAuthoritative && defaultKind != "" && harness.Kind(defaultKind) != kind {
-		kind = harness.Kind(defaultKind)
-		overrideKind = kind
+	kind, token, overrideKind := launchKind(target, defaultKind)
+
+	return harnessArgv(harnesses, kind, target.Dir, token), overrideKind
+}
+
+// launchKind resolves the harness kind and the resume token of a launch.
+// overrideKind is the default kind when it overrode the target's recorded
+// harness, and empty otherwise.
+func launchKind(target Target, defaultKind string) (kind harness.Kind, token harness.ResumeToken, overrideKind harness.Kind) {
+	kind = kindOrOpenCode(target.Harness)
+	if target.HarnessAuthoritative || defaultKind == "" || harness.Kind(defaultKind) == kind {
+		return kind, target.ResumeToken, ""
 	}
 
 	// On an override the target's ResumeToken belongs to the previous harness
 	// and is invalid for the new one; start a fresh session.
-	token := target.ResumeToken
-	if overrideKind != "" {
-		token = ""
+	return harness.Kind(defaultKind), "", harness.Kind(defaultKind)
+}
+
+// harnessCommand is the harness command line of one launch.
+type harnessCommand struct {
+	// argv never holds the prompt.
+	argv         []string
+	prompt       string
+	sessionID    string
+	overrideKind harness.Kind
+}
+
+func newHarnessCommand(target Target, harnesses Harnesses, opts Options) (harnessCommand, error) {
+	if opts.Spec == (harness.LaunchSpec{}) {
+		argv, overrideKind := Argv(target, harnesses, opts.DefaultKind)
+		return harnessCommand{argv: argv, overrideKind: overrideKind}, nil
 	}
 
-	return harnessArgv(harnesses, kind, target.Dir, token), overrideKind
+	kind, token, overrideKind := launchKind(target, opts.DefaultKind)
+	if token != "" {
+		return harnessCommand{}, ErrSpecNeedsNewSession
+	}
+
+	argv, sessionID, err := newSessionArgv(harnesses, kind, target.Dir, opts.Spec)
+	if err != nil {
+		return harnessCommand{}, err
+	}
+
+	command := harnessCommand{argv: argv, sessionID: sessionID, overrideKind: overrideKind}
+	if opts.Spec.Prompt == "" {
+		return command, nil
+	}
+
+	// The prompt leaves the argv here, so the contract of PromptLauncher is
+	// checked: a prompt in another position would reach the multiplexer.
+	last := len(argv) - 1
+	if last < 0 || argv[last] != opts.Spec.Prompt {
+		return harnessCommand{}, fmt.Errorf("launch: harness %s did not put the first prompt last", kind)
+	}
+	command.argv, command.prompt = argv[:last], argv[last]
+
+	return command, nil
+}
+
+// start runs the command in the pane that open creates or revives, and
+// records the launch in result.
+func (c harnessCommand) start(result Result, open func(argv []string) (mux.Target, error)) (Result, mux.Target, error) {
+	argv, promptFile, err := c.paneArgv()
+	if err != nil {
+		return result, "", err
+	}
+
+	window, err := open(argv)
+	if err != nil {
+		discardPromptFile(promptFile)
+		return result, "", err
+	}
+
+	result.Launched = true
+	result.HarnessKind = string(c.overrideKind)
+	result.SessionID = c.sessionID
+	result.PromptFile = promptFile
+
+	return result, window, nil
 }
 
 // Jump moves the client to the window of target and makes sure a harness runs
@@ -92,17 +175,20 @@ func Jump(backend mux.Backend, harnesses Harnesses, target Target, opts Options)
 		return result, mux.ErrNotAvailable
 	}
 
-	argv, overrideKind := Argv(target, harnesses, opts.DefaultKind)
+	command, err := newHarnessCommand(target, harnesses, opts)
+	if err != nil {
+		return result, err
+	}
 
 	window, findErr := backend.FindWindowByDir(target.Dir)
 	if findErr != nil {
-		created, err := backend.EnsureWindow(target.Dir, target.Name, argv, opts.Mode)
+		launched, created, err := command.start(result, func(argv []string) (mux.Target, error) {
+			return backend.EnsureWindow(target.Dir, target.Name, argv, opts.Mode)
+		})
 		if err != nil {
-			return result, err
+			return launched, err
 		}
-		result.Launched = true
-		result.HarnessKind = string(overrideKind)
-		return selectWindow(backend, result, created, opts.Mode, opts.Client)
+		return selectWindow(backend, launched, created, opts.Mode, opts.Client)
 	}
 
 	// When liveness cannot be determined, select anyway.
@@ -111,12 +197,13 @@ func Jump(backend mux.Backend, harnesses Harnesses, target Target, opts Options)
 		return selectWindow(backend, result, window, opts.Mode, opts.Client)
 	}
 
-	if err := backend.RelaunchInWindow(window, argv); err != nil {
-		return result, err
+	launched, _, err := command.start(result, func(argv []string) (mux.Target, error) {
+		return window, backend.RelaunchInWindow(window, argv)
+	})
+	if err != nil {
+		return launched, err
 	}
-	result.Launched = true
-	result.HarnessKind = string(overrideKind)
-	return selectWindow(backend, result, window, opts.Mode, opts.Client)
+	return selectWindow(backend, launched, window, opts.Mode, opts.Client)
 }
 
 // selectWindow moves client to window. In session mode the multiplexer
@@ -146,5 +233,25 @@ func harnessArgv(harnesses Harnesses, kind harness.Kind, dir string, token harne
 			}
 		}
 	}
+	return fallbackArgv(dir)
+}
+
+// newSessionArgv resolves the argv of a new session from spec. A harness that
+// cannot be resolved launches the opencode fallback, which takes no prompt.
+func newSessionArgv(harnesses Harnesses, kind harness.Kind, dir string, spec harness.LaunchSpec) (argv []string, sessionID string, err error) {
+	if harnesses != nil {
+		if h, err := harnesses.Get(kind); err == nil {
+			return harness.NewSessionArgv(h, dir, spec)
+		}
+	}
+
+	if spec.Prompt != "" {
+		return nil, "", fmt.Errorf("%w: %s", harness.ErrFirstPromptUnsupported, kind)
+	}
+
+	return fallbackArgv(dir), "", nil
+}
+
+func fallbackArgv(dir string) []string {
 	return []string{"opencode", "--mdns", dir}
 }

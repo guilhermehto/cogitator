@@ -27,7 +27,10 @@
 // No import of bubbletea or internal/ui is permitted in this package.
 package harness
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 // Kind is the stable string identifier for a harness (e.g. "opencode").
 // It is stored in the roster and user config; changing a Kind is a breaking
@@ -41,6 +44,14 @@ type Capabilities struct {
 	// cogitator cannot distinguish a running agent from a stopped one for this
 	// harness; rows render as "unknown" until a discovery provider is added.
 	LiveStatus bool
+	// FirstPrompt is true when a launch argument can carry the first prompt of
+	// a new session.
+	FirstPrompt bool
+	// SessionIDAtLaunch is true when the launch argv fixes the ID of the new
+	// session, so the caller knows it before the harness reports it.
+	SessionIDAtLaunch bool
+	// NameAtLaunch is true when the launch argv names the new session.
+	NameAtLaunch bool
 }
 
 // ResumeToken is an optional session identifier passed to LaunchArgv when
@@ -78,6 +89,75 @@ type Harness interface {
 	// resume automatically). When non-empty, the harness should attempt to
 	// resume the identified session.
 	LaunchArgv(worktree string, token ResumeToken) []string
+}
+
+// LaunchSpec is what a new session starts with beyond the harness defaults.
+// The zero value asks for a plain launch.
+type LaunchSpec struct {
+	// Prompt is the first prompt of the session.
+	Prompt string
+	// SessionID is the ID the session must get; empty lets the harness choose.
+	SessionID string
+	// Name is the display name of the session.
+	Name string
+}
+
+// PromptLauncher is the optional interface of a harness that starts a new
+// session from a LaunchSpec.
+type PromptLauncher interface {
+	// LaunchArgvWith returns the argv that starts a new session from spec. A
+	// non-empty spec.Prompt is always the last element, after a "--", so the
+	// caller can move it out of the command line. sessionID is the ID the argv
+	// fixes; it is empty when the harness cannot set one. Fields the harness
+	// has no capability for are ignored.
+	LaunchArgvWith(worktree string, spec LaunchSpec) (argv []string, sessionID string)
+}
+
+// ErrFirstPromptUnsupported reports a first prompt for a harness that cannot
+// take one at launch.
+var ErrFirstPromptUnsupported = errors.New("harness: no first prompt at launch")
+
+// NewSessionArgv returns the argv that starts a new session of h from spec,
+// and the session ID that argv fixes. An empty spec gives the plain launch
+// argv. A name or session ID the harness cannot set is ignored; a prompt it
+// cannot take is ErrFirstPromptUnsupported, because a session that silently
+// starts without its prompt looks like a delivered dispatch.
+func NewSessionArgv(h Harness, worktree string, spec LaunchSpec) (argv []string, sessionID string, err error) {
+	if spec == (LaunchSpec{}) {
+		return h.LaunchArgv(worktree, ""), "", nil
+	}
+
+	launcher, launchesWithSpec := h.(PromptLauncher)
+	if spec.Prompt != "" && (!launchesWithSpec || !h.Capabilities().FirstPrompt) {
+		return nil, "", fmt.Errorf("%w: %s", ErrFirstPromptUnsupported, h.Kind())
+	}
+	if !launchesWithSpec {
+		return h.LaunchArgv(worktree, ""), "", nil
+	}
+
+	argv, sessionID = launcher.LaunchArgvWith(worktree, spec)
+
+	return argv, sessionID, nil
+}
+
+// appendPrompt puts prompt last, behind a "--": without it a prompt that
+// starts with "-" is read as an option.
+func appendPrompt(argv []string, prompt string) []string {
+	if prompt == "" {
+		return argv
+	}
+
+	return append(argv, "--", prompt)
+}
+
+// launchResumer is implemented by a harness whose launch argv fixes the
+// session ID. That argv starts the session only once, so a pane command that
+// runs again must resume instead.
+type launchResumer interface {
+	// resumeArgv returns the argv that resumes the session launchArgv started.
+	// ok is false when launchArgv is not a launch of this harness with a
+	// session ID.
+	resumeArgv(launchArgv []string) (argv []string, ok bool)
 }
 
 // Registry maps Kind strings to registered Harness implementations.
@@ -120,6 +200,24 @@ func (r *Registry) Kinds() []Kind {
 		out = append(out, k)
 	}
 	return out
+}
+
+// ResumeArgv returns the argv that resumes the session a LaunchArgvWith argv
+// started, with or without its prompt. ok is false when no registered harness
+// fixed a session ID in launchArgv.
+func (r *Registry) ResumeArgv(launchArgv []string) (argv []string, ok bool) {
+	for _, h := range r.harnesses {
+		resumer, canResume := h.(launchResumer)
+		if !canResume {
+			continue
+		}
+
+		if argv, ok := resumer.resumeArgv(launchArgv); ok {
+			return argv, true
+		}
+	}
+
+	return nil, false
 }
 
 // DefaultRegistry is the package-level registry populated by init functions
