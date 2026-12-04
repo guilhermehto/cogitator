@@ -48,7 +48,7 @@ func AssembleSession(store Workspaces, workspaceName, sessionName, harnessKind s
 	if err != nil {
 		return workspace.Session{}, err
 	}
-	ws, ok := findWorkspace(workspaces, workspaceName)
+	ws, ok := workspace.FindByName(workspaces, workspaceName)
 	if !ok {
 		return workspace.Session{}, fmt.Errorf("workspace %q does not exist", workspaceName)
 	}
@@ -71,13 +71,4 @@ func AssembleSession(store Workspaces, workspaceName, sessionName, harnessKind s
 		return workspace.Session{}, err
 	}
 	return session, nil
-}
-
-func findWorkspace(workspaces []workspace.Workspace, name string) (workspace.Workspace, bool) {
-	for _, ws := range workspaces {
-		if ws.Name == name {
-			return ws, true
-		}
-	}
-	return workspace.Workspace{}, false
 }

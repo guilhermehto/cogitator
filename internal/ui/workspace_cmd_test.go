@@ -731,7 +731,7 @@ func TestWorkspaceCreate_EndToEnd_OneWorktreePerMemberOnOneBranch(t *testing.T) 
 	if err != nil {
 		t.Fatalf("LoadWorkspaces: %v", err)
 	}
-	ws, ok := findWorkspaceByName(loaded, "payments")
+	ws, ok := workspace.FindByName(loaded, "payments")
 	if !ok {
 		t.Fatal("workspace \"payments\" missing after create")
 	}
@@ -789,7 +789,7 @@ func TestWorkspaceCreate_EndToEnd_FailureNamesRepoAndLeavesNothingBehind(t *test
 	if err != nil {
 		t.Fatalf("LoadWorkspaces: %v", err)
 	}
-	ws, ok := findWorkspaceByName(loaded, "payments")
+	ws, ok := workspace.FindByName(loaded, "payments")
 	if !ok {
 		t.Fatal("workspace \"payments\" missing")
 	}

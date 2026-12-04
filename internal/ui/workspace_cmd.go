@@ -339,14 +339,3 @@ func assembleWorkspaceSessionCmd(store storeOps, workspaceName, sessionName, har
 		}
 	})
 }
-
-// findWorkspaceByName returns the workspace named name from workspaces, and
-// whether one was found.
-func findWorkspaceByName(workspaces []workspace.Workspace, name string) (workspace.Workspace, bool) {
-	for _, ws := range workspaces {
-		if ws.Name == name {
-			return ws, true
-		}
-	}
-	return workspace.Workspace{}, false
-}

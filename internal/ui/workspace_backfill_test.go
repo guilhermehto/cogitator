@@ -363,7 +363,7 @@ func TestWorkspaceBackfill_EndToEnd_AttachAddsWorktreeToChosenSessionOnly(t *tes
 		t.Fatalf("AttachRepo repoB: %v", err)
 	}
 
-	ws, ok := findWorkspaceByName(mustLoad(t, store), "payments")
+	ws, ok := workspace.FindByName(mustLoad(t, store), "payments")
 	if !ok {
 		t.Fatal("workspace payments missing")
 	}
@@ -404,7 +404,7 @@ func TestWorkspaceBackfill_EndToEnd_AttachAddsWorktreeToChosenSessionOnly(t *tes
 	}
 
 	loaded := mustLoad(t, store)
-	loadedWs, ok := findWorkspaceByName(loaded, "payments")
+	loadedWs, ok := workspace.FindByName(loaded, "payments")
 	if !ok {
 		t.Fatal("workspace payments missing after backfill")
 	}
@@ -450,7 +450,7 @@ func TestWorkspaceBackfill_EndToEnd_SkippedSessionOmitsRepoAfterReload(t *testin
 		t.Fatalf("AttachRepo repoA: %v", err)
 	}
 
-	ws, _ := findWorkspaceByName(mustLoad(t, store), "payments")
+	ws, _ := workspace.FindByName(mustLoad(t, store), "payments")
 	root := mustResolveTestRoot(t)
 	skipped, err := workspace.AssembleSession(ws, root, "Skipped Session", "opencode")
 	if err != nil {
@@ -475,7 +475,7 @@ func TestWorkspaceBackfill_EndToEnd_SkippedSessionOmitsRepoAfterReload(t *testin
 	}
 
 	loaded := mustLoad(t, store)
-	loadedWs, _ := findWorkspaceByName(loaded, "payments")
+	loadedWs, _ := workspace.FindByName(loaded, "payments")
 	sess, ok := findSessionByName(loadedWs.Sessions, "Skipped Session")
 	if !ok {
 		t.Fatal("Skipped Session missing after reload")
@@ -505,7 +505,7 @@ func TestWorkspaceBackfill_EndToEnd_DetachRemovesWorktreeAndLeavesOthers(t *test
 		}
 	}
 
-	ws, _ := findWorkspaceByName(mustLoad(t, store), "payments")
+	ws, _ := workspace.FindByName(mustLoad(t, store), "payments")
 	root := mustResolveTestRoot(t)
 	sess, err := workspace.AssembleSession(ws, root, "Feature X", "opencode")
 	if err != nil {
@@ -535,7 +535,7 @@ func TestWorkspaceBackfill_EndToEnd_DetachRemovesWorktreeAndLeavesOthers(t *test
 	}
 
 	loaded := mustLoad(t, store)
-	loadedWs, _ := findWorkspaceByName(loaded, "payments")
+	loadedWs, _ := workspace.FindByName(loaded, "payments")
 	loadedSess, ok := findSessionByName(loadedWs.Sessions, "Feature X")
 	if !ok {
 		t.Fatal("Feature X missing after backfill")
@@ -584,7 +584,7 @@ func TestWorkspaceBackfill_PersistFailureTearsDownOrphanedMember(t *testing.T) {
 		t.Fatalf("AttachRepo repoA: %v", err)
 	}
 
-	ws, _ := findWorkspaceByName(mustLoad(t, store), "payments")
+	ws, _ := workspace.FindByName(mustLoad(t, store), "payments")
 	root := mustResolveTestRoot(t)
 	sess, err := workspace.AssembleSession(ws, root, "Feature X", "opencode")
 	if err != nil {
@@ -631,7 +631,7 @@ func TestWorkspaceBackfill_PersistFailureTearsDownOrphanedMember(t *testing.T) {
 	}
 
 	loaded := mustLoad(t, store)
-	loadedWs, _ := findWorkspaceByName(loaded, "payments")
+	loadedWs, _ := workspace.FindByName(loaded, "payments")
 	loadedSess, ok := findSessionByName(loadedWs.Sessions, "Feature X")
 	if !ok {
 		t.Fatal("Feature X missing after failed backfill")

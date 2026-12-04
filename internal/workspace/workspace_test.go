@@ -48,3 +48,42 @@ func TestWorkspace_ZeroValue(t *testing.T) {
 		t.Error("zero-value Session should be empty")
 	}
 }
+
+func TestFindByName_ReturnsTheWorkspaceWithThatName(t *testing.T) {
+	workspaces := []workspace.Workspace{
+		{Name: "billing"},
+		{Name: "payments", Members: []workspace.MemberRepo{{Path: "/repo/a"}}},
+	}
+
+	found, ok := workspace.FindByName(workspaces, "payments")
+
+	if !ok {
+		t.Fatal("FindByName did not find an existing workspace")
+	}
+	if found.Name != "payments" || len(found.Members) != 1 {
+		t.Errorf("FindByName returned %+v, want the payments workspace", found)
+	}
+}
+
+func TestFindByName_ReportsNoMatch(t *testing.T) {
+	cases := map[string][]workspace.Workspace{
+		"unknown name":      {{Name: "billing"}},
+		"name prefix only":  {{Name: "payments-eu"}},
+		"no workspaces":     nil,
+		"different casing":  {{Name: "Payments"}},
+		"surrounding space": {{Name: " payments "}},
+	}
+
+	for label, workspaces := range cases {
+		t.Run(label, func(t *testing.T) {
+			found, ok := workspace.FindByName(workspaces, "payments")
+
+			if ok {
+				t.Errorf("FindByName found %+v, want no match", found)
+			}
+			if found.Name != "" || len(found.Members) != 0 || len(found.Sessions) != 0 {
+				t.Errorf("FindByName returned %+v, want the zero Workspace", found)
+			}
+		})
+	}
+}

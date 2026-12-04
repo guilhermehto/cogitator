@@ -676,7 +676,7 @@ func TestWorkspaceModal_EndToEndAttachPersistsAcrossReload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadWorkspaces: %v", err)
 	}
-	ws, ok := findWorkspaceByName(workspaces, "payments")
+	ws, ok := workspace.FindByName(workspaces, "payments")
 	if !ok {
 		t.Fatal("workspace \"payments\" missing after reload")
 	}
@@ -714,7 +714,7 @@ func TestWorkspaceModal_EndToEndDetachPersistsAndTouchesNothingOnDisk(t *testing
 	if err != nil {
 		t.Fatalf("LoadWorkspaces: %v", err)
 	}
-	ws, ok := findWorkspaceByName(workspaces, "payments")
+	ws, ok := workspace.FindByName(workspaces, "payments")
 	if !ok {
 		t.Fatal("workspace \"payments\" missing after reload")
 	}

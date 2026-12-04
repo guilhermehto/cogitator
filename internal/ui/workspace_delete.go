@@ -304,7 +304,7 @@ func deleteWsSessionCmd(store storeOps, ops mux.Backend, workspaceName, sessionN
 			res.err = err
 			return res
 		}
-		ws, ok := findWorkspaceByName(workspaces, workspaceName)
+		ws, ok := workspace.FindByName(workspaces, workspaceName)
 		if !ok {
 			res.err = fmt.Errorf("workspace %q does not exist", workspaceName)
 			return res
@@ -357,7 +357,7 @@ func deleteWorkspaceCmd(store storeOps, ops mux.Backend, workspaceName string, m
 			res.err = err
 			return res
 		}
-		ws, ok := findWorkspaceByName(workspaces, workspaceName)
+		ws, ok := workspace.FindByName(workspaces, workspaceName)
 		if !ok {
 			res.err = fmt.Errorf("workspace %q does not exist", workspaceName)
 			return res

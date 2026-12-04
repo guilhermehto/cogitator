@@ -61,3 +61,13 @@ type Workspace struct {
 	// Session names are unique within a workspace.
 	Sessions []Session `json:"sessions"`
 }
+
+// FindByName returns the workspace named name from workspaces, and whether
+// one was found.
+func FindByName(workspaces []Workspace, name string) (Workspace, bool) {
+	idx := findWorkspaceIndex(workspaces, name)
+	if idx < 0 {
+		return Workspace{}, false
+	}
+	return workspaces[idx], true
+}
