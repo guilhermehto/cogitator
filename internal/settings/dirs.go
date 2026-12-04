@@ -19,3 +19,9 @@ func StateDir() (string, error) {
 	}
 	return filepath.Join(base, "cogitator"), nil
 }
+
+// OverseerDir returns the folder of the pinned overseer session. It honours
+// $XDG_DATA_HOME and falls back to ~/.local/share/cogitator/overseer.
+func OverseerDir() (string, error) {
+	return dataRootDefault("overseer")
+}
