@@ -193,7 +193,8 @@ func writtenKeys(fields recordFields) (map[string]json.RawMessage, error) {
 }
 
 // Pending is a dispatch whose harness gives no session ID at launch. The
-// first interactive session of that harness in Dir claims it.
+// first interactive session of that harness in Dir claims it. The store
+// removes a launch that no session claimed in 24 hours.
 type Pending struct {
 	Schema   int          `json:"schema"`
 	LaunchID string       `json:"launch_id"`

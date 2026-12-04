@@ -26,6 +26,11 @@ const (
 	// event when the queue is full; the transcript catch-up repairs the
 	// record later.
 	queueSize = 256
+
+	// pendingMaxAge is how long a launch waits for its session. After it, the
+	// launch is removed, so no unrelated later session in its directory can
+	// claim it.
+	pendingMaxAge = 24 * time.Hour
 )
 
 var (
@@ -51,6 +56,8 @@ type Options struct {
 	Places PlaceResolver
 	// Logger defaults to slog.Default().
 	Logger *slog.Logger
+	// Now is the clock. It defaults to time.Now.
+	Now func() time.Time
 }
 
 // LinkUpdate changes the task and the purpose of a record. A nil field keeps
@@ -79,6 +86,7 @@ type Store struct {
 	overseerDir string
 	places      PlaceResolver
 	logger      *slog.Logger
+	now         func() time.Time
 	queue       chan func()
 
 	// mu guards index. Only the writer goroutine changes the index, so that
@@ -106,18 +114,24 @@ func NewStore(opts Options) (*Store, error) {
 		logger = slog.Default()
 	}
 
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
+
 	return &Store{
 		dir:         opts.Dir,
 		overseerDir: overseerDir,
 		places:      opts.Places,
 		logger:      logger,
+		now:         now,
 		queue:       make(chan func(), queueSize),
 		index:       newIndex(),
 	}, nil
 }
 
-// Run loads the stored records and then does the queued work until ctx is
-// done. It is the one writer goroutine: call it one time, in its own
+// Run loads the stored records, removes the pending launches that are too
+// old, and then does the queued work until ctx is done. It is the one writer goroutine: call it one time, in its own
 // goroutine.
 func (s *Store) Run(ctx context.Context) {
 	s.load()
@@ -145,6 +159,8 @@ func (s *Store) load() {
 	s.mu.Lock()
 	s.index = loaded
 	s.mu.Unlock()
+
+	s.expirePending()
 }
 
 // Turn queues a live event of a session. It never blocks.
@@ -158,7 +174,9 @@ func (s *Store) Turn(event provider.TurnEvent) {
 
 // Merge stores what a transcript says about a session. It writes only the
 // fields that a transcript owns. A history that cannot have a record (class
-// not interactive, overseer folder, bad ID) is left out with no error.
+// not interactive, overseer folder, bad ID) is left out with no error. A
+// session with no record claims a pending launch as a live event does, with
+// the start of the history as the time.
 func (s *Store) Merge(ctx context.Context, history provider.History) error {
 	return s.do(ctx, func() error {
 		return s.applyHistory(history)
@@ -188,10 +206,24 @@ func (s *Store) PutLaunch(ctx context.Context, update LaunchUpdate) (Record, err
 	return launched, err
 }
 
-// PutPending stores a launch whose session ID is not known yet.
+// PutPending stores a launch whose session ID is not known yet. A launch
+// with no time gets the time of the call. It also removes the pending
+// launches that are too old.
 func (s *Store) PutPending(ctx context.Context, launch Pending) error {
 	return s.do(ctx, func() error {
+		s.expirePending()
 		return s.applyPending(launch)
+	})
+}
+
+// DropPending removes a pending launch, for a dispatch that failed. A launch
+// ID with no pending launch is not an error.
+func (s *Store) DropPending(ctx context.Context, launchID string) error {
+	return s.do(ctx, func() error {
+		if !fileNamePattern.MatchString(launchID) {
+			return nil
+		}
+		return s.removePending(launchID)
 	})
 }
 
@@ -269,31 +301,41 @@ func (s *Store) applyTurn(event provider.TurnEvent) {
 
 	at := event.At.UTC()
 	if event.At.IsZero() {
-		at = time.Now().UTC()
+		at = s.now().UTC()
 	}
 
-	rec, claimedLaunchID := s.recordForTurn(key, dir, at)
-	if err := s.save(withTurn(rec, event, at)); err != nil {
+	rec, claimedLaunchID := s.recordOfSession(key, dir, at, OriginLive)
+	if err := s.saveAndClaim(withTurn(rec, event, at), claimedLaunchID); err != nil {
 		s.logger.Error("records: write failed, turn event dropped", "key", key.String(), "err", err)
-		return
-	}
-	if claimedLaunchID != "" {
-		s.removePending(claimedLaunchID)
 	}
 }
 
-// recordForTurn returns the record that a live event changes. A session with
-// no record gets a new one; if a pending launch waits for a session of that
-// harness in dir, the new record claims it, and the launch ID comes back.
-func (s *Store) recordForTurn(key Key, dir string, at time.Time) (rec Record, claimedLaunchID string) {
+// recordOfSession returns the record that an event or a transcript changes.
+// A session with no record gets a new one with the given origin; if a pending
+// launch waits for a session of that harness in dir, first seen at the given
+// time, the new record claims it, and the launch ID comes back.
+func (s *Store) recordOfSession(key Key, dir string, firstSeen time.Time, origin Origin) (rec Record, claimedLaunchID string) {
 	if rec, exists := s.index.byKey[key]; exists {
 		return rec, ""
 	}
 
-	if launch, claims := s.index.claimable(key.Harness, dir, at); claims {
+	if launch, claims := s.index.claimable(key.Harness, dir, firstSeen); claims {
 		return recordOfLaunch(key, launch), launch.LaunchID
 	}
-	return newRecord(key, dir, OriginLive), ""
+	return newRecord(key, dir, origin), ""
+}
+
+// saveAndClaim saves rec and then removes the pending launch that it claimed,
+// if any, so a failed write keeps the launch for the next event.
+func (s *Store) saveAndClaim(rec Record, claimedLaunchID string) error {
+	if err := s.save(rec); err != nil {
+		return err
+	}
+
+	if claimedLaunchID != "" {
+		s.discardPending(claimedLaunchID, "claimed")
+	}
+	return nil
 }
 
 func (s *Store) applyHistory(history provider.History) error {
@@ -306,11 +348,8 @@ func (s *Store) applyHistory(history provider.History) error {
 		return nil
 	}
 
-	rec, exists := s.index.byKey[key]
-	if !exists {
-		rec = newRecord(key, dir, OriginImport)
-	}
-	return s.save(withHistory(rec, history))
+	rec, claimedLaunchID := s.recordOfSession(key, dir, history.StartedAt, OriginImport)
+	return s.saveAndClaim(withHistory(rec, history), claimedLaunchID)
 }
 
 func (s *Store) applyLink(key Key, update LinkUpdate) (Record, error) {
@@ -371,6 +410,9 @@ func (s *Store) applyPending(launch Pending) error {
 	launch.Schema = schemaVersion
 	launch.Dir = dir
 	launch.Launch = launchInUTC(launch.Launch)
+	if launch.Launch.At.IsZero() {
+		launch.Launch.At = s.now().UTC()
+	}
 	if err := writeJSON(pendingPath(s.dir, launch.LaunchID), launch); err != nil {
 		return err
 	}
@@ -429,15 +471,40 @@ func (s *Store) save(rec Record) error {
 	return nil
 }
 
-func (s *Store) removePending(launchID string) {
-	err := os.Remove(pendingPath(s.dir, launchID))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		s.logger.Error("records: remove of claimed pending launch failed", "launch_id", launchID, "err", err)
+// expirePending removes the pending launches that are older than
+// pendingMaxAge.
+func (s *Store) expirePending() {
+	oldestKept := s.now().Add(-pendingMaxAge)
+
+	for _, launch := range s.index.pendingLaunches() {
+		if launch.Launch.At.Before(oldestKept) {
+			s.discardPending(launch.LaunchID, "expired")
+		}
 	}
+}
+
+// discardPending removes a pending launch that the store itself gives up, so
+// a failure goes to the log and not to a caller.
+func (s *Store) discardPending(launchID, reason string) {
+	if err := s.removePending(launchID); err != nil {
+		s.logger.Error("records: remove of pending launch failed", "launch_id", launchID, "reason", reason, "err", err)
+	}
+}
+
+// removePending removes a pending launch from the disk and from the index.
+// The index entry goes also when the file stays, so no session claims the
+// launch after this call.
+func (s *Store) removePending(launchID string) error {
+	err := os.Remove(pendingPath(s.dir, launchID))
 
 	s.mu.Lock()
 	delete(s.index.pending, launchID)
 	s.mu.Unlock()
+
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove pending launch: %w", err)
+	}
+	return nil
 }
 
 // claimable returns the oldest pending launch that a new session of kind in

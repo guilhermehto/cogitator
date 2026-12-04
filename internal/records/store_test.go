@@ -26,12 +26,16 @@ const claudeEntrypointInteractive = "cli"
 var sessionStart = time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
 
 // startStore runs a Store on opts until the test ends. An empty opts.Dir
-// becomes a new temp records directory.
+// becomes a new temp records directory. A nil opts.Now becomes a clock that
+// stays one hour after sessionStart.
 func startStore(t *testing.T, opts records.Options) (*records.Store, string) {
 	t.Helper()
 
 	if opts.Dir == "" {
 		opts.Dir = records.Dir(t.TempDir())
+	}
+	if opts.Now == nil {
+		opts.Now = newClock(sessionStart.Add(time.Hour)).now
 	}
 	store, err := records.NewStore(opts)
 	if err != nil {
@@ -49,6 +53,30 @@ func startStore(t *testing.T, opts records.Options) (*records.Store, string) {
 		<-stopped
 	})
 	return store, opts.Dir
+}
+
+// clock is a clock that a test moves by hand.
+type clock struct {
+	mu      sync.Mutex
+	current time.Time
+}
+
+func newClock(start time.Time) *clock {
+	return &clock{current: start}
+}
+
+func (c *clock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.current
+}
+
+func (c *clock) advance(by time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.current = c.current.Add(by)
 }
 
 func flush(t *testing.T, store *records.Store) {
@@ -117,6 +145,64 @@ func assertNoRecords(t *testing.T, reader records.Reader) {
 	}
 	if len(all) != 0 {
 		t.Errorf("got %d records, want none", len(all))
+	}
+}
+
+func codexLaunch(launchID, dir string, at time.Time) records.Pending {
+	return records.Pending{
+		LaunchID: launchID,
+		Harness:  harness.KindCodex,
+		Dir:      dir,
+		Name:     "store",
+		Task:     records.Task{Tracker: "beads", ID: "lzu.32"},
+		Launch:   records.Launch{Key: "task:beads:lzu.32", At: at, PromptBytes: 20},
+	}
+}
+
+func mustPutPending(t *testing.T, store *records.Store, launch records.Pending) {
+	t.Helper()
+
+	if err := store.PutPending(context.Background(), launch); err != nil {
+		t.Fatalf("PutPending(%s): %v", launch.LaunchID, err)
+	}
+}
+
+func pendingFile(recordsDir, launchID string) string {
+	return filepath.Join(recordsDir, "pending", launchID+".json")
+}
+
+// assertPendingLaunches checks the launches that wait, oldest first, in the
+// store and on the disk.
+func assertPendingLaunches(t *testing.T, store *records.Store, recordsDir string, wantIDs ...string) {
+	t.Helper()
+
+	for name, reader := range map[string]records.Reader{"store": store, "disk": records.Open(recordsDir)} {
+		waiting, err := reader.Pending()
+		if err != nil {
+			t.Fatalf("Pending (%s): %v", name, err)
+		}
+
+		gotIDs := make([]string, 0, len(waiting))
+		for _, launch := range waiting {
+			gotIDs = append(gotIDs, launch.LaunchID)
+		}
+		if strings.Join(gotIDs, "|") != strings.Join(wantIDs, "|") {
+			t.Errorf("pending launches (%s) = %v, want %v", name, gotIDs, wantIDs)
+		}
+	}
+}
+
+func codexHistory(sessionID, dir string, startedAt time.Time) provider.History {
+	return provider.History{
+		Harness:        "codex",
+		SessionID:      sessionID,
+		Dir:            dir,
+		TranscriptPath: "/rollouts/" + sessionID + ".jsonl",
+		Class:          string(records.ClassInteractive),
+		Prompts:        []provider.Turn{{At: startedAt, Text: "the first prompt"}},
+		PromptCount:    1,
+		StartedAt:      startedAt,
+		UpdatedAt:      startedAt,
 	}
 }
 
@@ -566,6 +652,202 @@ func TestStore_FirstInteractiveSessionInTheDirClaimsAPendingLaunch(t *testing.T)
 	}
 	if later := mustGet(t, store, harness.KindCodex, "second"); later.Origin != records.OriginLive {
 		t.Errorf("origin of the later session = %q, want live", later.Origin)
+	}
+}
+
+func TestStore_DropPendingRemovesTheLaunchSoNoLaterSessionClaimsIt(t *testing.T) {
+	store, recordsDir := startStore(t, records.Options{})
+	dir := sessionDir(t)
+	mustPutPending(t, store, codexLaunch("launch-1", dir, sessionStart))
+
+	if err := store.DropPending(context.Background(), "launch-1"); err != nil {
+		t.Fatalf("DropPending: %v", err)
+	}
+	assertPendingLaunches(t, store, recordsDir)
+
+	store.Turn(codexTurn("unrelated", dir, provider.TurnPrompt, "a prompt", sessionStart.Add(time.Minute)))
+	flush(t, store)
+
+	later := mustGet(t, store, harness.KindCodex, "unrelated")
+	if later.Origin != records.OriginLive || later.Task != (records.Task{}) || later.Launch != (records.Launch{}) {
+		t.Errorf("origin = %q, task = %+v, launch = %+v; want a live record with no launch data", later.Origin, later.Task, later.Launch)
+	}
+}
+
+func TestStore_DropPendingOfAnUnknownLaunchChangesNothing(t *testing.T) {
+	store, recordsDir := startStore(t, records.Options{})
+	mustPutPending(t, store, codexLaunch("launch-1", sessionDir(t), sessionStart))
+	fileOutsidePendingDir := filepath.Join(recordsDir, "outside.json")
+	if err := os.WriteFile(fileOutsidePendingDir, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, launchID := range []string{"never-put", "../outside", ""} {
+		if err := store.DropPending(context.Background(), launchID); err != nil {
+			t.Errorf("DropPending(%q): %v, want no error", launchID, err)
+		}
+	}
+
+	assertPendingLaunches(t, store, recordsDir, "launch-1")
+	if _, err := os.Stat(fileOutsidePendingDir); err != nil {
+		t.Errorf("a file outside the pending dir is gone: %v", err)
+	}
+}
+
+func TestStore_RemovesAPendingLaunchOlderThanADayWhenItLoads(t *testing.T) {
+	recordsDir := records.Dir(t.TempDir())
+	dir := sessionDir(t)
+	t.Run("an earlier run stores the launches", func(t *testing.T) {
+		earlierRun, _ := startStore(t, records.Options{Dir: recordsDir})
+		mustPutPending(t, earlierRun, codexLaunch("old", dir, sessionStart))
+		mustPutPending(t, earlierRun, codexLaunch("recent", dir, sessionStart.Add(2*time.Hour)))
+	})
+
+	loadedAt := sessionStart.Add(25 * time.Hour)
+	store, _ := startStore(t, records.Options{Dir: recordsDir, Now: newClock(loadedAt).now})
+	flush(t, store)
+
+	assertPendingLaunches(t, store, recordsDir, "recent")
+	if _, err := os.Stat(pendingFile(recordsDir, "old")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("pending file of the old launch still exists (stat error %v)", err)
+	}
+}
+
+func TestStore_PutPendingRemovesThePendingLaunchesOlderThanADay(t *testing.T) {
+	wallClock := newClock(sessionStart)
+	store, recordsDir := startStore(t, records.Options{Now: wallClock.now})
+	dir := sessionDir(t)
+	mustPutPending(t, store, codexLaunch("old", dir, sessionStart))
+	mustPutPending(t, store, codexLaunch("recent", dir, sessionStart.Add(2*time.Hour)))
+
+	wallClock.advance(25 * time.Hour)
+	mustPutPending(t, store, codexLaunch("new", sessionDir(t), wallClock.now()))
+
+	assertPendingLaunches(t, store, recordsDir, "recent", "new")
+}
+
+func TestStore_PutPendingGivesALaunchWithNoTimeTheTimeOfTheCall(t *testing.T) {
+	wallClock := newClock(sessionStart)
+	store, recordsDir := startStore(t, records.Options{Now: wallClock.now})
+	untimed := codexLaunch("untimed", sessionDir(t), time.Time{})
+
+	mustPutPending(t, store, untimed)
+	wallClock.advance(time.Hour)
+	mustPutPending(t, store, codexLaunch("next", sessionDir(t), wallClock.now()))
+
+	assertPendingLaunches(t, store, recordsDir, "untimed", "next")
+	waiting, _ := store.Pending()
+	if len(waiting) > 0 && !waiting[0].Launch.At.Equal(sessionStart) {
+		t.Errorf("launch.at = %s, want the time of the call %s", waiting[0].Launch.At, sessionStart)
+	}
+}
+
+func TestStore_MergeClaimsAPendingLaunchForASessionThatStartedAfterIt(t *testing.T) {
+	ctx := context.Background()
+	store, recordsDir := startStore(t, records.Options{})
+	dir := sessionDir(t)
+	pending := codexLaunch("launch-1", dir, sessionStart)
+	mustPutPending(t, store, pending)
+
+	if err := store.Merge(ctx, codexHistory("dispatched", dir, sessionStart.Add(time.Minute))); err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if err := store.Merge(ctx, codexHistory("second", dir, sessionStart.Add(2*time.Minute))); err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+
+	claimed := mustGet(t, store, harness.KindCodex, "dispatched")
+	if claimed.Origin != records.OriginDispatch {
+		t.Errorf("origin = %q, want dispatch", claimed.Origin)
+	}
+	if claimed.Name != pending.Name || claimed.Task != pending.Task || claimed.Launch != pending.Launch {
+		t.Errorf("claimed record lost launch data: %+v", claimed)
+	}
+	if claimed.Prompts.First.Text != "the first prompt" || !claimed.StartedAt.Equal(sessionStart.Add(time.Minute)) {
+		t.Errorf("claimed record lost transcript data: %+v", claimed)
+	}
+
+	assertPendingLaunches(t, store, recordsDir)
+	if _, err := os.Stat(pendingFile(recordsDir, "launch-1")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("pending file still exists (stat error %v)", err)
+	}
+	if later := mustGet(t, store, harness.KindCodex, "second"); later.Origin != records.OriginImport {
+		t.Errorf("origin of the later session = %q, want import", later.Origin)
+	}
+}
+
+func TestStore_MergeClaimsNoPendingLaunchForASessionThatIsNotTheDispatchedOne(t *testing.T) {
+	launchAt := sessionStart
+	startedAfterLaunch := launchAt.Add(time.Minute)
+
+	cases := []struct {
+		name       string
+		history    func(launchDir, otherDir string) provider.History
+		wantRecord bool
+	}{
+		{
+			name: "started before the launch",
+			history: func(launchDir, _ string) provider.History {
+				return codexHistory("abc", launchDir, launchAt.Add(-time.Minute))
+			},
+			wantRecord: true,
+		},
+		{
+			name: "no start time",
+			history: func(launchDir, _ string) provider.History {
+				return codexHistory("abc", launchDir, time.Time{})
+			},
+			wantRecord: true,
+		},
+		{
+			name: "other harness",
+			history: func(launchDir, _ string) provider.History {
+				history := codexHistory("abc", launchDir, startedAfterLaunch)
+				history.Harness = "claude-code"
+				return history
+			},
+			wantRecord: true,
+		},
+		{
+			name: "other directory",
+			history: func(_, otherDir string) provider.History {
+				return codexHistory("abc", otherDir, startedAfterLaunch)
+			},
+			wantRecord: true,
+		},
+		{
+			name: "not interactive",
+			history: func(launchDir, _ string) provider.History {
+				history := codexHistory("abc", launchDir, startedAfterLaunch)
+				history.Class = string(records.ClassExcluded)
+				return history
+			},
+			wantRecord: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store, recordsDir := startStore(t, records.Options{})
+			launchDir := sessionDir(t)
+			mustPutPending(t, store, codexLaunch("launch-1", launchDir, launchAt))
+
+			if err := store.Merge(context.Background(), tc.history(launchDir, sessionDir(t))); err != nil {
+				t.Fatalf("Merge: %v", err)
+			}
+
+			assertPendingLaunches(t, store, recordsDir, "launch-1")
+			all, _ := store.All()
+			if !tc.wantRecord {
+				if len(all) != 0 {
+					t.Errorf("got %d records, want none", len(all))
+				}
+				return
+			}
+			if len(all) != 1 || all[0].Origin != records.OriginImport || all[0].Launch != (records.Launch{}) {
+				t.Errorf("records = %+v, want one import record with no launch data", all)
+			}
+		})
 	}
 }
 
