@@ -39,6 +39,8 @@ type workspaceRowsMsg struct {
 	// even on its zero-repos early return — the exact case where View's
 	// fallback branch needs it to exclude workspace-owned sessions.
 	root string
+	// overseer is the pinned overseer session, read with the roster.
+	overseer agents.Overseer
 }
 
 // viewMode selects which top-level view occupies the full pane: Repos
@@ -756,6 +758,9 @@ type model struct {
 	agents       []agents.Agent
 	agentsList   agentList
 	agentPreview agentPreview
+	// overseer is the pinned overseer session agents.Build always lists;
+	// refreshed with each workspace-row build.
+	overseer agents.Overseer
 
 	// prompt/input drive the sessions-pane input bar shared by every prompt
 	// mode (new worktree, fetch branch, repo finder, session switcher, ...).
@@ -2424,6 +2429,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.workspaceRows = injectPendingCreates(rows, m.pendingCreates)
 		m.launchMode = msg.launchMode
 		m.workspaceRoot = msg.root
+		m.overseer = msg.overseer
 		// Clamp cursor so it never points past the end of the new row list.
 		if n := len(m.workspaceRows); n == 0 {
 			m.sessionCursor = 0
@@ -3206,7 +3212,7 @@ func (m model) repoBoundary(dir int) int {
 func buildWorkspaceRowsCmd(snap state.Snapshot, cfg *config.Config, backend mux.Backend) tea.Cmd {
 	return func() tea.Msg {
 		rows, mode, root := buildWorkspaceRows(snap, cfg, backend)
-		return workspaceRowsMsg{rows: rows, launchMode: mode, root: root}
+		return workspaceRowsMsg{rows: rows, launchMode: mode, root: root, overseer: loadOverseer()}
 	}
 }
 

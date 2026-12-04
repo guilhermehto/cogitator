@@ -101,19 +101,27 @@ func agentSectionOf(a agents.Agent) int {
 	}
 }
 
+// pinnedAgent reports whether a is the overseer, which heads the list above
+// the sections and counts in none of them.
+func pinnedAgent(a agents.Agent) bool {
+	return a.Role == agents.RoleOverseer
+}
+
 func agentSectionCounts(list []agents.Agent) []int {
 	counts := make([]int, len(agentSections))
 	for _, a := range list {
-		counts[agentSectionOf(a)]++
+		if !pinnedAgent(a) {
+			counts[agentSectionOf(a)]++
+		}
 	}
 
 	return counts
 }
 
 // SetAgents lists agents the way the zellij sidebar does (set_agents in
-// zellij-plugin/src/app.rs): section by section, each oldest OrderedAt first
-// so whoever has waited longest sits on top, with agents of unknown order
-// closing their section in cogitator's order.
+// zellij-plugin/src/app.rs): the overseer, then section by section, each
+// oldest OrderedAt first so whoever has waited longest sits on top, with
+// agents of unknown order closing their section in cogitator's order.
 func (l *agentList) SetAgents(list []agents.Agent) {
 	previous := l.visible()
 	l.agents = slices.Clone(list)
@@ -158,9 +166,13 @@ func (l *agentList) followNeighbour(previous []agents.Agent) {
 	}
 }
 
-// agentListPart ranks agents by section and, within each section, agents
-// with a known OrderedAt before those without.
+// agentListPart ranks the overseer first, then agents by section and, within
+// each section, agents with a known OrderedAt before those without.
 func agentListPart(a agents.Agent) int {
+	if pinnedAgent(a) {
+		return -1
+	}
+
 	part := 2 * agentSectionOf(a)
 	if a.OrderedAt.IsZero() {
 		part++
@@ -205,7 +217,7 @@ func (l agentList) cursorIndex(list []agents.Agent) int {
 	return -1
 }
 
-// settleCursor keeps the cursor on its agent, falling back to the first row
+// settleCursor keeps the cursor on its agent, falling back to the default row
 // when that agent is gone or filtered out.
 func (l *agentList) settleCursor() {
 	list := l.visible()
@@ -215,8 +227,21 @@ func (l *agentList) settleCursor() {
 
 	l.cursorID = ""
 	if len(list) > 0 {
-		l.cursorID = list[0].ID
+		l.cursorID = list[defaultCursorIndex(list)].ID
 	}
+}
+
+// defaultCursorIndex is the row a fresh cursor starts on: the agent that has
+// waited longest for the user. The overseer heads the list whatever its state,
+// so it is that row only when it needs the user or nothing else is listed.
+func defaultCursorIndex(list []agents.Agent) int {
+	for i, a := range list {
+		if !pinnedAgent(a) || a.Group == agents.GroupNeedsYou {
+			return i
+		}
+	}
+
+	return 0
 }
 
 func (l *agentList) move(delta int) {
@@ -327,18 +352,36 @@ func (l agentList) selection(intent agentListIntent) agentListResult {
 }
 
 // View renders at most height lines, scrolled so the cursor row stays visible.
-// Each non-empty section of agentSections gets a titled block; SetAgents keeps
-// the list in section order, so the cursor moves through them top to bottom.
+// The overseer comes first under no title, then each non-empty section of
+// agentSections gets a titled block; SetAgents keeps the list in that order,
+// so the cursor moves through it top to bottom.
 func (l agentList) View(now time.Time, width, height int) string {
 	list := l.visible()
+	var pinned []agents.Agent
 	rowsBySection := make([][]agents.Agent, len(agentSections))
 	for _, a := range list {
+		if pinnedAgent(a) {
+			pinned = append(pinned, a)
+			continue
+		}
+
 		section := agentSectionOf(a)
 		rowsBySection[section] = append(rowsBySection[section], a)
 	}
 
 	var lines []string
 	cursorLine, cursorLines := 0, 0
+	appendRows := func(rows []agents.Agent) {
+		for _, a := range rows {
+			row := renderAgentRow(now, a, a.ID == l.cursorID, width)
+			if a.ID == l.cursorID {
+				cursorLine, cursorLines = len(lines), len(row)
+			}
+			lines = append(lines, row...)
+		}
+	}
+
+	appendRows(pinned)
 	for i, s := range agentSections {
 		rows := rowsBySection[i]
 		if len(rows) == 0 {
@@ -349,13 +392,7 @@ func (l agentList) View(now time.Time, width, height int) string {
 			lines = append(lines, "")
 		}
 		lines = append(lines, s.style.Render(s.title)+dimStyle.Render(fmt.Sprintf(" · %d", len(rows))))
-		for _, a := range rows {
-			row := renderAgentRow(now, a, a.ID == l.cursorID, width)
-			if a.ID == l.cursorID {
-				cursorLine, cursorLines = len(lines), len(row)
-			}
-			lines = append(lines, row...)
-		}
+		appendRows(rows)
 	}
 
 	if len(list) == 0 {
@@ -450,6 +487,8 @@ func agentStyledTarget(a agents.Agent) string {
 	lead := agentLeadStyle(a)
 
 	switch {
+	case pinnedAgent(a):
+		return lead.Render(overseerName)
 	case a.Kind == agents.KindStray:
 		return lead.Render(abbreviateHome(a.Dir)) + " " + recentStyle.Render("stray")
 	case a.Kind == agents.KindWorkspace && a.Branch == "":
@@ -522,11 +561,16 @@ func fitCell(s string, width int) string {
 // agentTabSeparator sits between an agent's tab label and its name.
 const agentTabSeparator = " · "
 
+// overseerName labels the overseer's row and names the window it runs in.
+const overseerName = "overseer"
+
 // agentName is the one-line plain-text label of an agent: the filter matches
 // on it, and prompts and the session palette show it.
 func agentName(a agents.Agent) string {
 	var name string
 	switch {
+	case pinnedAgent(a):
+		name = overseerName
 	case a.Kind == agents.KindWorkspace:
 		name = a.Workspace + "/" + a.SessionName
 	case a.Kind == agents.KindStray:

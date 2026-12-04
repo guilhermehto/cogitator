@@ -19,9 +19,11 @@ type ExportList struct {
 }
 
 type ExportAgent struct {
-	ID          string `json:"id"`
-	Dir         string `json:"dir"`
-	Kind        string `json:"kind"`
+	ID   string `json:"id"`
+	Dir  string `json:"dir"`
+	Kind string `json:"kind"`
+	// Role is "overseer" for the pinned overseer agent; omitted for the rest.
+	Role        string `json:"role,omitempty"`
 	Repo        string `json:"repo"`
 	Branch      string `json:"branch"`
 	Workspace   string `json:"workspace"`
@@ -59,6 +61,7 @@ func exportAgent(a agents.Agent) ExportAgent {
 		ID:           a.ID,
 		Dir:          a.Dir,
 		Kind:         string(a.Kind),
+		Role:         a.Role,
 		Repo:         a.Repo,
 		Branch:       a.Branch,
 		Workspace:    a.Workspace,

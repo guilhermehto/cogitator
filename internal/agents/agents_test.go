@@ -721,3 +721,146 @@ func TestCounts(t *testing.T) {
 		t.Fatalf("needs-you counts = %v", c.NeedsYou)
 	}
 }
+
+const overseerDir = "/data/overseer"
+
+func overseerInput() Overseer {
+	return Overseer{Dir: overseerDir, Harness: "claude-code", ResumeSessionID: "ses_last"}
+}
+
+func overseerView(id string, attn state.Attention, age time.Duration, paneID string) state.SessionView {
+	return state.SessionView{
+		SessionID: id, Directory: overseerDir, Source: state.SourceLive, Provider: "claude-code",
+		Attention: attn, LastActivity: ago(age), PaneID: paneID,
+	}
+}
+
+func TestBuildListsTheOverseerWithoutASession(t *testing.T) {
+	got := build(Input{Overseer: overseerInput()})
+
+	want := []Agent{{
+		ID: overseerDir, Dir: overseerDir, Kind: KindWorktree, Role: RoleOverseer,
+		Harness: "claude-code", SessionID: "ses_last", State: settings.StateStopped, Group: GroupStopped,
+	}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("agents = %+v, want %+v", got, want)
+	}
+}
+
+func TestBuildListsNoOverseerWithoutAFolder(t *testing.T) {
+	if got := build(Input{}); len(got) != 0 {
+		t.Fatalf("agents = %+v, want none", got)
+	}
+}
+
+func TestBuildKeepsTheOverseerWhereAStoppedAgentLeaves(t *testing.T) {
+	tests := []struct {
+		name      string
+		dismissed map[string]Dismissal
+	}{
+		{"past the recent window", nil},
+		{"after a dismissal", map[string]Dismissal{overseerDir: NewDismissal(now, nil)}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rows := []settings.Row{row("/w/stopped", settings.StateStopped, "", 31*time.Minute)}
+
+			got := ids(build(Input{Rows: rows, Overseer: overseerInput(), Dismissed: tt.dismissed}))
+
+			if want := []string{overseerDir}; !equal(got, want) {
+				t.Fatalf("agents = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestBuildShowsASessionInTheOverseerFolderAsTheOverseer(t *testing.T) {
+	live := []state.SessionView{overseerView("ses_live", state.AttnPermissionPending, time.Minute, "%3")}
+	panes := []mux.Pane{{PaneID: "%3", WindowID: "@2", SessionID: "$1", Cwd: overseerDir}}
+
+	got := build(Input{Overseer: overseerInput(), Live: live, Panes: panes})
+
+	want := []Agent{{
+		ID: overseerDir, Dir: overseerDir, Kind: KindWorktree, Role: RoleOverseer,
+		Harness: "claude-code", Provider: "claude-code", SessionID: "ses_live",
+		State: settings.StateRunning, Attention: state.AttnPermissionPending,
+		LastActivity: ago(time.Minute), OrderedAt: ago(time.Minute), Group: GroupNeedsYou,
+		WindowID: "@2", PaneID: "%3", MuxSessionID: "$1", SessionOwned: true,
+	}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("agents = %+v, want %+v", got, want)
+	}
+}
+
+func TestBuildShowsOneOverseerForSessionsSharingItsFolder(t *testing.T) {
+	live := []state.SessionView{
+		overseerView("ses_old", state.AttnInactive, 10*time.Minute, "%3"),
+		overseerView("ses_new", state.AttnActive, time.Minute, "%4"),
+	}
+	panes := []mux.Pane{
+		{PaneID: "%3", WindowID: "@2", SessionID: "$1", Cwd: overseerDir},
+		{PaneID: "%4", WindowID: "@3", SessionID: "$1", Cwd: overseerDir},
+	}
+
+	got := build(Input{Overseer: overseerInput(), Live: live, Panes: panes})
+
+	if len(got) != 1 || got[0].ID != overseerDir || got[0].SessionID != "ses_new" || got[0].PaneID != "%4" {
+		t.Fatalf("agents = %+v, want one overseer on the newest session ses_new", got)
+	}
+}
+
+func TestBuildFindsTheOverseerWindowByCogDir(t *testing.T) {
+	panes := []mux.Pane{{PaneID: "%5", WindowID: "@4", SessionID: "$1", CogDir: overseerDir}}
+
+	got := build(Input{Overseer: overseerInput(), Panes: panes})
+
+	if len(got) != 1 || got[0].WindowID != "@4" {
+		t.Fatalf("agents = %+v, want the overseer on window @4", got)
+	}
+}
+
+func TestBuildLeavesOtherAgentsInPlaceBesideTheOverseer(t *testing.T) {
+	in := Input{
+		Rows: []settings.Row{
+			row("/w/stopped", settings.StateStopped, "", 5*time.Minute),
+			row("/w/idle", settings.StateRunning, state.AttnInactive, 5*time.Minute),
+			row("/w/done", settings.StateRunning, state.AttnFinished, 5*time.Minute),
+			row("/w/perm", settings.StateRunning, state.AttnPermissionPending, time.Minute),
+		},
+		Live: liveViews("/w/idle", "/w/done", "/w/perm"),
+	}
+	alone := build(in)
+
+	in.Overseer = overseerInput()
+	var beside []Agent
+	for _, a := range build(in) {
+		if a.Role != RoleOverseer {
+			beside = append(beside, a)
+		}
+	}
+
+	if !reflect.DeepEqual(beside, alone) {
+		t.Fatalf("other agents = %+v, want them unchanged: %+v", beside, alone)
+	}
+}
+
+func TestNextGoesToTheOverseerOnlyWhenItNeedsTheUser(t *testing.T) {
+	tests := []struct {
+		name string
+		live []state.SessionView
+		want bool
+	}{
+		{"skips an overseer with no session", nil, false},
+		{"skips an idle overseer", []state.SessionView{overseerView("ses_live", state.AttnInactive, time.Minute, "")}, false},
+		{"goes to an overseer that asks for permission", []state.SessionView{overseerView("ses_live", state.AttnPermissionPending, time.Minute, "")}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			list := build(Input{Overseer: overseerInput(), Live: tt.live})
+
+			if got, ok := Next(list, ""); ok != tt.want {
+				t.Fatalf("Next = %+v, %v; want found = %v", got, ok, tt.want)
+			}
+		})
+	}
+}

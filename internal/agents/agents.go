@@ -28,6 +28,9 @@ const (
 	KindStray     Kind = "stray"
 )
 
+// RoleOverseer marks the one pinned agent that oversees the others.
+const RoleOverseer = "overseer"
+
 // Group buckets agents by urgency; lower values sort first.
 type Group int
 
@@ -46,6 +49,8 @@ type Agent struct {
 	ID   string
 	Dir  string
 	Kind Kind
+	// Role is RoleOverseer for the overseer agent and empty for every other.
+	Role string
 
 	Repo   string
 	Branch string
@@ -100,6 +105,22 @@ type Input struct {
 	// Previous is the list the last Build returned. Working agents keep their
 	// OrderedAt from it.
 	Previous []Agent
+	// Overseer is the pinned overseer session. Build lists it whenever its
+	// Dir is set.
+	Overseer Overseer
+}
+
+// Overseer describes the pinned overseer session: the folder it runs in, the
+// harness that runs it, and the session a launch resumes.
+type Overseer struct {
+	Dir             string
+	Harness         string
+	ResumeSessionID string
+}
+
+// OverseerID is the ID of the overseer agent whose folder is dir.
+func OverseerID(dir string) string {
+	return canonical(dir)
 }
 
 // Dismissal records when the user dismissed an agent and the windows listed
@@ -127,6 +148,9 @@ func Build(in Input) []Agent {
 	managed := managedDirs(in)
 	live, elsewhere := liveByDir(in.Live, panes, managed)
 	out := managedAgents(in, panes, live, elsewhere)
+	if in.Overseer.Dir != "" {
+		out = append(out, overseerAgent(in.Overseer, panes, live))
+	}
 
 	for _, base := range strayAgents(in, live, managed) {
 		for _, a := range panes.sessionAgents(base, live[base.Dir], panes.byCwd[base.Dir]) {
@@ -222,9 +246,13 @@ func indexOf(list []Agent, id string) int {
 }
 
 // managedDirs holds the canonical directory of every Repos row and workspace
-// session.
+// session, and the overseer folder.
 func managedDirs(in Input) map[string]bool {
 	dirs := map[string]bool{}
+	if in.Overseer.Dir != "" {
+		dirs[OverseerID(in.Overseer.Dir)] = true
+	}
+
 	for _, row := range in.Rows {
 		dirs[canonical(row.Worktree)] = true
 	}
@@ -307,6 +335,35 @@ func managedAgents(in Input, panes paneIndex, live map[string][]state.SessionVie
 		}
 	}
 	return agents
+}
+
+// overseerAgent is the agent of the overseer folder. It exists with or
+// without a session and skips keep, so it neither ages out nor can be
+// dismissed. Sessions that share the folder make one agent, the newest.
+func overseerAgent(overseer Overseer, panes paneIndex, live map[string][]state.SessionView) Agent {
+	dir := OverseerID(overseer.Dir)
+	a := Agent{
+		ID:        dir,
+		Dir:       dir,
+		Kind:      KindWorktree,
+		Role:      RoleOverseer,
+		Harness:   overseer.Harness,
+		SessionID: overseer.ResumeSessionID,
+		State:     settings.StateStopped,
+	}
+
+	onReportedPane := false
+	if sessions := live[dir]; len(sessions) > 0 {
+		newest := newestSession(sessions)
+		a = sessionAgent(a, newest)
+		onReportedPane = panes.joinReported(&a, newest.PaneID)
+	}
+	if !onReportedPane {
+		panes.attach(&a, panes.byCogDir[dir])
+	}
+
+	a.Group = groupOf(a)
+	return a
 }
 
 func memberRepos(sess workspace.Session) []string {
@@ -413,15 +470,20 @@ func strayAgents(in Input, live map[string][]state.SessionView, managedDirs map[
 			continue
 		}
 
-		newest := views[0]
-		for _, sv := range views[1:] {
-			if sv.LastActivity.After(newest.LastActivity) {
-				newest = sv
-			}
-		}
-		out = append(out, sessionAgent(Agent{ID: dir, Dir: dir, Kind: KindStray}, newest))
+		out = append(out, sessionAgent(Agent{ID: dir, Dir: dir, Kind: KindStray}, newestSession(views)))
 	}
 	return out
+}
+
+// newestSession returns the session of views with the latest activity.
+func newestSession(views []state.SessionView) state.SessionView {
+	newest := views[0]
+	for _, sv := range views[1:] {
+		if sv.LastActivity.After(newest.LastActivity) {
+			newest = sv
+		}
+	}
+	return newest
 }
 
 // sessionAgent is base carrying sv's own identity and status.

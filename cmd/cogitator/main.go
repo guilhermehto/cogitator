@@ -19,6 +19,7 @@ import (
 
 	"github.com/guilhermehto/cogitator/internal/agentcli"
 	"github.com/guilhermehto/cogitator/internal/agentfeed"
+	"github.com/guilhermehto/cogitator/internal/agents"
 	"github.com/guilhermehto/cogitator/internal/claudecode"
 	"github.com/guilhermehto/cogitator/internal/codex"
 	"github.com/guilhermehto/cogitator/internal/config"
@@ -56,9 +57,10 @@ func hookStdin() io.Reader {
 }
 
 const (
-	exitOK     = 0
-	exitFailed = 1
-	exitUsage  = 2
+	exitOK          = 0
+	exitFailed      = 1
+	exitUsage       = 2
+	exitUnavailable = 3
 )
 
 type subcommand struct {
@@ -83,6 +85,7 @@ func subcommands() []subcommand {
 		{"omp-hook", func(args []string) { installOrForwardHook(args, runOmpHookInstall, omp.SendHook) }},
 		{"sessions", runSessionsCommand},
 		{"standup", runStandupCommand},
+		{"overseer", runOverseerCommand},
 	}
 }
 
@@ -618,7 +621,7 @@ func runAgentsCommand(args []string) {
 	feed := agentfeed.NewClient()
 
 	if args[0] == "list" {
-		exitOnAgentsError(printAgents(ctx, feed))
+		exitOnAgentsError(printAgents(ctx, feed, os.Stdout))
 		return
 	}
 
@@ -633,7 +636,12 @@ func runAgentsCommand(args []string) {
 	exitOnAgentsError(feed.Focus(ctx, flags.Arg(0), *client))
 }
 
-func printAgents(ctx context.Context, feed agentfeed.Client) error {
+// agentLister is the slice of agentfeed.Client that `agents list` uses.
+type agentLister interface {
+	List(ctx context.Context) ([]agents.Agent, error)
+}
+
+func printAgents(ctx context.Context, feed agentLister, stdout io.Writer) error {
 	list, err := feed.List(ctx)
 	if err != nil {
 		return err
@@ -645,7 +653,7 @@ func printAgents(ctx context.Context, feed agentfeed.Client) error {
 		return err
 	}
 
-	_, err = os.Stdout.Write(append(out, '\n'))
+	_, err = stdout.Write(append(out, '\n'))
 
 	return err
 }
@@ -657,6 +665,78 @@ func exitOnAgentsError(err error) {
 
 	fmt.Fprintln(os.Stderr, err)
 	os.Exit(1)
+}
+
+// agentFocuser is the slice of agentfeed.Client that `overseer` uses.
+type agentFocuser interface {
+	Focus(ctx context.Context, id, client string) error
+}
+
+// overseerCommand holds everything `cogitator overseer` reaches, so a test
+// can run it without a TUI.
+type overseerCommand struct {
+	feed   agentFocuser
+	folder func() (string, error)
+	// currentClient names the multiplexer client that runs the command.
+	currentClient func() string
+	stderr        io.Writer
+}
+
+// runOverseerCommand jumps to the pinned overseer session. The running TUI
+// starts the session when it is not up.
+func runOverseerCommand(args []string) {
+	command := overseerCommand{
+		feed:   agentfeed.NewClient(),
+		folder: settings.OverseerDir,
+		currentClient: func() string {
+			loc, _ := ui.NewBackend().CurrentLocation()
+
+			return loc.Client
+		},
+		stderr: os.Stderr,
+	}
+
+	os.Exit(command.run(context.Background(), args))
+}
+
+// run returns the process exit code: exitUnavailable when no TUI runs.
+func (c overseerCommand) run(ctx context.Context, args []string) int {
+	flags := flag.NewFlagSet("overseer", flag.ContinueOnError)
+	flags.SetOutput(c.stderr)
+	client := flags.String("client", "", "tmux client to jump (default: the invoking client; ignored under zellij)")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitOK
+		}
+
+		return exitUsage
+	}
+	if flags.NArg() > 0 {
+		fmt.Fprintln(c.stderr, "usage: cogitator overseer [--client <client>]")
+		return exitUsage
+	}
+
+	folder, err := c.folder()
+	if err != nil {
+		fmt.Fprintln(c.stderr, err)
+		return exitFailed
+	}
+
+	if *client == "" {
+		*client = c.currentClient()
+	}
+
+	err = c.feed.Focus(ctx, agents.OverseerID(folder), *client)
+	if errors.Is(err, agentfeed.ErrNotRunning) {
+		fmt.Fprintln(c.stderr, "cogitator overseer:", err)
+		return exitUnavailable
+	}
+	if err != nil {
+		fmt.Fprintln(c.stderr, err)
+		return exitFailed
+	}
+
+	return exitOK
 }
 
 // runSessionsCommand answers from the session records with one JSON document.

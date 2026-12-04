@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -10,7 +13,9 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
 
+	"github.com/guilhermehto/cogitator/internal/agentfeed"
 	"github.com/guilhermehto/cogitator/internal/agents"
+	"github.com/guilhermehto/cogitator/internal/mux"
 	"github.com/guilhermehto/cogitator/internal/settings"
 	"github.com/guilhermehto/cogitator/internal/state"
 )
@@ -399,5 +404,145 @@ func TestAgentListWindowKeepsWholeCursorRowVisible(t *testing.T) {
 		if !strings.Contains(view, "scratch stray") || !strings.Contains(view, "notes") {
 			t.Fatalf("height %d: cursor row not wholly in view:\n%s", height, view)
 		}
+	}
+}
+
+func overseerListAgent(group agents.Group, attn state.Attention, st settings.RowState) agents.Agent {
+	return agents.Agent{
+		ID: "/data/overseer", Dir: "/data/overseer", Kind: agents.KindWorktree, Role: agents.RoleOverseer,
+		Harness: "claude-code", Group: group, Attention: attn, State: st,
+	}
+}
+
+func TestAgentListPinsTheOverseerAboveTheSections(t *testing.T) {
+	list := []agents.Agent{
+		worktreeAgent("/a", "api", "fix-auth", agents.GroupNeedsYou, state.AttnPermissionPending, settings.StateRunning),
+		worktreeAgent("/e", "docs", "main", agents.GroupStopped, state.AttnInactive, settings.StateStopped),
+		overseerListAgent(agents.GroupIdle, state.AttnInactive, settings.StateRunning),
+	}
+	l := newAgentList()
+	l.SetAgents(list)
+
+	lines := strings.Split(ansi.Strip(l.View(agentListNow, 60, 40)), "\n")
+
+	if !strings.Contains(lines[0], "overseer") {
+		t.Fatalf("first line = %q, want the overseer row", lines[0])
+	}
+	titles := []string{"Needs you · 1", "Idle · 1"}
+	for _, line := range lines {
+		if len(titles) > 0 && strings.Contains(line, titles[0]) {
+			titles = titles[1:]
+		}
+	}
+	if len(titles) != 0 {
+		t.Fatalf("section titles %q missing or out of order in %q", titles, lines)
+	}
+	if got, want := agentSectionCounts(list), []int{1, 0, 0, 1}; !slices.Equal(got, want) {
+		t.Fatalf("section counts = %v, want %v, those of the other agents", got, want)
+	}
+}
+
+func TestAgentListStartsTheCursorOnTheOverseerOnlyWhenItNeedsTheUser(t *testing.T) {
+	waiting := worktreeAgent("/a", "api", "fix-auth", agents.GroupNeedsYou, state.AttnPermissionPending, settings.StateRunning)
+	idleOverseer := overseerListAgent(agents.GroupStopped, state.AttnInactive, settings.StateStopped)
+	askingOverseer := overseerListAgent(agents.GroupNeedsYou, state.AttnQuestionPending, settings.StateRunning)
+
+	tests := []struct {
+		name string
+		list []agents.Agent
+		want string
+	}{
+		{"skips an idle overseer", []agents.Agent{idleOverseer, waiting}, waiting.ID},
+		{"starts on an overseer that needs the user", []agents.Agent{askingOverseer, waiting}, askingOverseer.ID},
+		{"starts on the overseer when it is alone", []agents.Agent{idleOverseer}, idleOverseer.ID},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l := newAgentList()
+			l.SetAgents(tt.list)
+
+			if l.cursorID != tt.want {
+				t.Fatalf("cursor = %q, want %q", l.cursorID, tt.want)
+			}
+		})
+	}
+}
+
+func TestAgentListFindsTheOverseerByName(t *testing.T) {
+	l := newAgentList()
+	l.SetAgents(append(agentsInEveryGroup(), overseerListAgent(agents.GroupStopped, state.AttnInactive, settings.StateStopped)))
+
+	typeKeys(&l, "/", "o", "v", "e", "r", "s")
+
+	current, ok := l.Current()
+	if !ok || current.Role != agents.RoleOverseer {
+		t.Fatalf("filtered cursor = %+v, %v; want the overseer", current, ok)
+	}
+}
+
+// overseerTestModel is a model whose overseer folder does not exist yet and
+// whose roster holds entry for it.
+func overseerTestModel(t *testing.T, tmux *fakeMux, entry settings.RosterEntry) (model, string) {
+	t.Helper()
+
+	folder := agents.OverseerID(filepath.Join(t.TempDir(), "overseer"))
+	entry.Dir = folder
+	m := feedTestModel(tmux, nil)
+	m.harnOp = &fakeHarnessOps{argv: []string{"claude"}}
+	m.overseer = overseerIn(folder, map[string]settings.RosterEntry{folder: entry})
+	m.refreshAgents()
+
+	if len(m.agents) != 1 || m.agents[0].Role != agents.RoleOverseer {
+		t.Fatalf("agents = %+v, want only the overseer", m.agents)
+	}
+
+	return m, folder
+}
+
+func TestOverseerLaunchResumesTheRosterSessionOfItsFolder(t *testing.T) {
+	tests := []struct {
+		name        string
+		entry       settings.RosterEntry
+		resumeToken string
+	}{
+		{"resumes a Claude Code session", settings.RosterEntry{Harness: "claude-code", Provider: "claude-code", SessionID: "ses_S"}, "ses_S"},
+		{"starts fresh after a session of another harness", settings.RosterEntry{Harness: "codex", Provider: "codex", SessionID: "ses_codex"}, ""},
+		{"starts fresh without a session", settings.RosterEntry{}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m, folder := overseerTestModel(t, &fakeMux{available: true}, tt.entry)
+
+			target, ok := m.managedLaunchTarget(m.agents[0])
+
+			want := launchTarget{
+				dir: folder, name: "overseer", harness: "claude-code", harnessAuthoritative: true,
+				resumeToken: tt.resumeToken, provider: "claude-code", sessionID: tt.resumeToken,
+			}
+			if !ok || target != want {
+				t.Fatalf("launch target = %+v, %v; want %+v", target, ok, want)
+			}
+		})
+	}
+}
+
+func TestOverseerFocusStartsItsSessionInANewFolder(t *testing.T) {
+	tmux := &fakeMux{available: true, findWindowErr: mux.ErrWindowNotFound, ensureWindowResult: "s:9"}
+	m, folder := overseerTestModel(t, tmux, settings.RosterEntry{})
+	m.launchMode = mux.ModeWindow
+
+	cmd := m.handleFeedAction(agentfeed.Action{Kind: agentfeed.ActionFocus, AgentID: folder, Client: "/dev/ttys009"})
+	cmd()
+
+	if info, err := os.Stat(folder); err != nil || !info.IsDir() {
+		t.Fatalf("overseer folder: %v, want it created", err)
+	}
+	wantLaunch := ensureWindowCall{dir: folder, name: "overseer", argv: []string{"claude"}, mode: mux.ModeWindow}
+	if len(tmux.ensureWindowCalls) != 1 || !reflect.DeepEqual(tmux.ensureWindowCalls[0], wantLaunch) {
+		t.Fatalf("window launches = %+v, want [%+v]", tmux.ensureWindowCalls, wantLaunch)
+	}
+	wantSelect := clientSelectCall{target: "s:9", client: "/dev/ttys009"}
+	if len(tmux.clientSelectCalls) != 1 || tmux.clientSelectCalls[0] != wantSelect {
+		t.Fatalf("client selects = %+v, want [%+v]", tmux.clientSelectCalls, wantSelect)
 	}
 }

@@ -2,12 +2,19 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"log/slog"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/guilhermehto/cogitator/internal/agentfeed"
+	"github.com/guilhermehto/cogitator/internal/agents"
 	"github.com/guilhermehto/cogitator/internal/config"
+	"github.com/guilhermehto/cogitator/internal/pathnorm"
 )
 
 // entryCalls records which entry points a command line reached.
@@ -275,5 +282,172 @@ func TestRejectsUnknownFlagWithoutStartingTUI(t *testing.T) {
 	}
 	if calls.tui != 0 {
 		t.Errorf("TUI started %d times, want 0", calls.tui)
+	}
+}
+
+type focusCall struct {
+	id     string
+	client string
+}
+
+// fakeAgentFeed stands in for the feed of a running TUI.
+type fakeAgentFeed struct {
+	agents     []agents.Agent
+	focusErr   error
+	focusCalls []focusCall
+}
+
+func (f *fakeAgentFeed) List(context.Context) ([]agents.Agent, error) {
+	return f.agents, nil
+}
+
+func (f *fakeAgentFeed) Focus(_ context.Context, id, client string) error {
+	f.focusCalls = append(f.focusCalls, focusCall{id: id, client: client})
+
+	return f.focusErr
+}
+
+// newOverseerCommand returns the overseer command on feed, run from the
+// multiplexer client "current-client", and the ID of its overseer agent.
+func newOverseerCommand(t *testing.T, feed *fakeAgentFeed) (overseerCommand, string, *bytes.Buffer) {
+	t.Helper()
+
+	folder := filepath.Join(t.TempDir(), "overseer")
+	agentID, err := pathnorm.Canonical(folder)
+	if err != nil {
+		t.Fatalf("canonical overseer folder: %v", err)
+	}
+
+	stderr := &bytes.Buffer{}
+	command := overseerCommand{
+		feed:          feed,
+		folder:        func() (string, error) { return folder, nil },
+		currentClient: func() string { return "current-client" },
+		stderr:        stderr,
+	}
+
+	return command, agentID, stderr
+}
+
+func TestOverseerFocusesTheOverseerFolder(t *testing.T) {
+	tests := []struct {
+		name       string
+		args       []string
+		wantClient string
+	}{
+		{"for the named client", []string{"--client", "/dev/ttys009"}, "/dev/ttys009"},
+		{"for the invoking client by default", nil, "current-client"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			feed := &fakeAgentFeed{}
+			command, agentID, stderr := newOverseerCommand(t, feed)
+
+			code := command.run(context.Background(), tt.args)
+
+			want := []focusCall{{id: agentID, client: tt.wantClient}}
+			if code != 0 || !slices.Equal(feed.focusCalls, want) {
+				t.Errorf("exit code = %d, focus calls = %+v, want 0 and %+v", code, feed.focusCalls, want)
+			}
+			if stderr.Len() != 0 {
+				t.Errorf("stderr = %q, want empty", stderr.String())
+			}
+		})
+	}
+}
+
+func TestOverseerReportsAFailedFocusInOneLine(t *testing.T) {
+	tests := []struct {
+		name     string
+		focusErr error
+		wantCode int
+	}{
+		{"no TUI runs", agentfeed.ErrNotRunning, 3},
+		{"the TUI refuses", errors.New("agentfeed: busy"), 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			command, _, stderr := newOverseerCommand(t, &fakeAgentFeed{focusErr: tt.focusErr})
+
+			code := command.run(context.Background(), nil)
+
+			if code != tt.wantCode {
+				t.Errorf("exit code = %d, want %d", code, tt.wantCode)
+			}
+			if got := stderr.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, tt.focusErr.Error()) {
+				t.Errorf("stderr = %q, want one line with %q", got, tt.focusErr)
+			}
+		})
+	}
+}
+
+func TestOverseerRefusesAnExtraWordWithoutAFocus(t *testing.T) {
+	feed := &fakeAgentFeed{}
+	command, _, stderr := newOverseerCommand(t, feed)
+
+	code := command.run(context.Background(), []string{"sesions"})
+
+	if code != 2 || len(feed.focusCalls) != 0 {
+		t.Errorf("exit code = %d, focus calls = %+v, want 2 and none", code, feed.focusCalls)
+	}
+	if !strings.Contains(stderr.String(), "usage: cogitator overseer") {
+		t.Errorf("stderr = %q, want the usage line", stderr.String())
+	}
+}
+
+func TestRoutesOverseerWithoutStartingTUI(t *testing.T) {
+	p, calls, out := newTestProgram(t, true)
+	row := slices.IndexFunc(p.subcommands, func(sub subcommand) bool { return sub.name == "overseer" })
+	if row < 0 {
+		t.Fatalf("subcommands = %v, want overseer", p.subcommands)
+	}
+	// The real handler exits the process, so only the route is under test.
+	p.subcommands[row].run = func(args []string) {
+		calls.subcommand = append(calls.subcommand, args)
+	}
+	overseerArgs := []string{"--client", "/dev/ttys001"}
+
+	routedCode := p.run(append([]string{"overseer"}, overseerArgs...))
+	unknownCode := p.run([]string{"sesions"})
+
+	if routedCode != 0 || len(calls.subcommand) != 1 || !slices.Equal(calls.subcommand[0], overseerArgs) {
+		t.Errorf("exit code = %d, handler calls = %v, want 0 and one call with %v", routedCode, calls.subcommand, overseerArgs)
+	}
+	if calls.tui != 0 {
+		t.Errorf("TUI started %d times, want 0", calls.tui)
+	}
+	if stderr := out.stderr.String(); unknownCode != 2 || !strings.Contains(stderr, "overseer") {
+		t.Errorf("unknown command: exit code = %d, stderr = %q, want 2 and overseer in the list", unknownCode, stderr)
+	}
+}
+
+func TestAgentsListGivesTheRoleKeyToTheOverseerOnly(t *testing.T) {
+	feed := &fakeAgentFeed{agents: []agents.Agent{
+		{ID: "/data/overseer", Dir: "/data/overseer", Kind: agents.KindWorktree, Role: agents.RoleOverseer},
+		{ID: "/w/feat", Dir: "/w/feat", Kind: agents.KindWorktree, Repo: "/r/api", Branch: "feat"},
+	}}
+	stdout := &bytes.Buffer{}
+
+	if err := printAgents(context.Background(), feed, stdout); err != nil {
+		t.Fatalf("agents list: %v", err)
+	}
+
+	var listed struct {
+		Version int              `json:"version"`
+		Agents  []map[string]any `json:"agents"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &listed); err != nil {
+		t.Fatalf("decode %q: %v", stdout.String(), err)
+	}
+	if listed.Version != 1 || len(listed.Agents) != 2 {
+		t.Fatalf("output = %s, want version 1 and two agents", stdout.String())
+	}
+	if role := listed.Agents[0]["role"]; role != "overseer" {
+		t.Errorf("overseer role = %v, want overseer", role)
+	}
+	if role, has := listed.Agents[1]["role"]; has {
+		t.Errorf("worktree agent has role %v, want no role key", role)
 	}
 }

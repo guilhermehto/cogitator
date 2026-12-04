@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"log/slog"
+	"os"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -12,6 +13,7 @@ import (
 	"github.com/guilhermehto/cogitator/internal/harness"
 	"github.com/guilhermehto/cogitator/internal/mux"
 	"github.com/guilhermehto/cogitator/internal/pathnorm"
+	"github.com/guilhermehto/cogitator/internal/settings"
 	"github.com/guilhermehto/cogitator/internal/state"
 )
 
@@ -139,6 +141,7 @@ func (m *model) refreshAgents() {
 		RecentWindow:  m.cfg.RecentWindow,
 		Dismissed:     m.dismissedAgents,
 		Previous:      m.agents,
+		Overseer:      m.overseer,
 	})
 	m.feed.Set(m.agents)
 }
@@ -196,7 +199,24 @@ func (m *model) focusAgent(agent agents.Agent, client string) tea.Cmd {
 
 	m.recordSessionSwitch(target.dir)
 
-	return launchForClientCmd(m.mux, target, m.harnOp, m.launchMode, resolvedDefaultHarness(m.harnOp), client)
+	start := launchForClientCmd(m.mux, target, m.harnOp, m.launchMode, resolvedDefaultHarness(m.harnOp), client)
+	if agent.Role == agents.RoleOverseer {
+		return inNewFolderCmd(target.dir, client, start)
+	}
+
+	return start
+}
+
+// inNewFolderCmd creates dir before start launches in it. The overseer folder
+// is no worktree, so nothing else makes it.
+func inNewFolderCmd(dir, client string, start tea.Cmd) tea.Cmd {
+	return func() tea.Msg {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return launchResultMsg{dir: dir, client: client, err: err}
+		}
+
+		return start()
+	}
 }
 
 // focusesPane reports whether focusing a selects its own pane rather than
@@ -207,6 +227,10 @@ func focusesPane(a agents.Agent) bool {
 }
 
 func (m model) managedLaunchTarget(agent agents.Agent) (launchTarget, bool) {
+	if agent.Role == agents.RoleOverseer {
+		return overseerLaunchTarget(m.overseer, agent), true
+	}
+
 	for _, row := range m.workspaceRows {
 		if sameDir(row.Worktree, agent.Dir) {
 			return rowLaunchTarget(row), true
@@ -222,6 +246,49 @@ func (m model) managedLaunchTarget(agent agents.Agent) (launchTarget, bool) {
 	}
 
 	return launchTarget{}, false
+}
+
+// overseerLaunchTarget starts the overseer in its folder, or resumes the
+// session the roster last saw there. Its harness is fixed, so a configured
+// default harness never replaces it.
+func overseerLaunchTarget(overseer agents.Overseer, agent agents.Agent) launchTarget {
+	return launchTarget{
+		dir:                  agent.Dir,
+		name:                 overseerName,
+		harness:              overseer.Harness,
+		harnessAuthoritative: true,
+		resumeToken:          overseer.ResumeSessionID,
+		provider:             fallbackProvider(agent.Provider, agent.Harness),
+		sessionID:            agent.SessionID,
+	}
+}
+
+// overseerIn describes the overseer session of dir. It resumes the session
+// the roster holds for dir when the overseer's own harness ran it.
+func overseerIn(dir string, roster map[string]settings.RosterEntry) agents.Overseer {
+	overseer := agents.Overseer{Dir: dir, Harness: string(harness.KindClaudeCode)}
+
+	entry, ok := roster[agents.OverseerID(dir)]
+	if ok && fallbackProvider(entry.Provider, entry.Harness) == overseer.Harness {
+		overseer.ResumeSessionID = entry.SessionID
+	}
+
+	return overseer
+}
+
+// loadOverseer reads the overseer folder and its roster entry. It runs off
+// the UI goroutine.
+func loadOverseer() agents.Overseer {
+	dir, err := settings.OverseerDir()
+	if err != nil {
+		return agents.Overseer{}
+	}
+
+	// A roster that does not load costs only the resume: the overseer starts
+	// a new session.
+	roster, _ := settings.Load()
+
+	return overseerIn(dir, roster)
 }
 
 func sameDir(dir, canonicalDir string) bool {
