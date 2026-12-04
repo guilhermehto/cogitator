@@ -50,23 +50,9 @@ type rosterFile struct {
 	Entries []RosterEntry `json:"entries"`
 }
 
-// rosterDir returns the directory that holds the roster file.
-// It honours $XDG_STATE_HOME and falls back to ~/.local/state/cogitator/.
-func rosterDir() (string, error) {
-	base := os.Getenv("XDG_STATE_HOME")
-	if base == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("resolve home directory: %w", err)
-		}
-		base = filepath.Join(home, ".local", "state")
-	}
-	return filepath.Join(base, "cogitator"), nil
-}
-
 // RosterPath returns the absolute path to the roster file.
 func RosterPath() (string, error) {
-	dir, err := rosterDir()
+	dir, err := StateDir()
 	if err != nil {
 		return "", err
 	}
