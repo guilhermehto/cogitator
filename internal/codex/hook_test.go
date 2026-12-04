@@ -1,14 +1,10 @@
 package codex_test
 
 import (
-	"bytes"
-	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/guilhermehto/cogitator/internal/codex"
 )
@@ -212,49 +208,96 @@ func TestParseHookEvent_MalformedJSON(t *testing.T) {
 // payload of a real interactive Codex session down the hook path: the sender,
 // the socket, and the provider's frame handler.
 func TestSendHook_ProviderAcceptsInteractiveSessionEnd(t *testing.T) {
-	const sessionID = "00000000-0000-4000-8000-000000000001"
+	sink := &fakeSink{}
+	startHookProvider(t, sink)
 
-	payload, err := os.ReadFile(filepath.Join("testdata", "hooks", "interactive", "SessionEnd.json"))
+	sendHookFixture(t, "interactive", "SessionEnd")
+	update := awaitHookUpdate(t, sink, interactiveSessionID, 1)
+
+	if update.Directory != "/tmp/spike/cx" {
+		t.Errorf("Directory = %q, want /tmp/spike/cx", update.Directory)
+	}
+}
+
+func TestParseHookEvent_TranscriptPath(t *testing.T) {
+	tests := []struct {
+		name             string
+		json             string
+		wantPath         string
+		wantTitleSession bool
+	}{
+		{
+			name:     "a path is a real session",
+			json:     `{"hook_event_name":"Stop","session_id":"s1","transcript_path":"/tmp/rollout.jsonl"}`,
+			wantPath: "/tmp/rollout.jsonl",
+		},
+		{
+			name:             "null is the title session",
+			json:             `{"hook_event_name":"Stop","session_id":"s2","transcript_path":null}`,
+			wantTitleSession: true,
+		},
+		{
+			name: "an absent key is not the title session",
+			json: `{"hook_event_name":"Stop","session_id":"s3"}`,
+		},
+		{
+			name: "a value that is not a string is not the title session",
+			json: `{"hook_event_name":"Stop","session_id":"s4","transcript_path":7}`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ev, err := codex.ParseHookEvent([]byte(tc.json))
+			if err != nil {
+				t.Fatalf("ParseHookEvent: %v", err)
+			}
+
+			if ev.TranscriptPath != tc.wantPath {
+				t.Errorf("TranscriptPath = %q, want %q", ev.TranscriptPath, tc.wantPath)
+			}
+			if ev.IsTitleSession != tc.wantTitleSession {
+				t.Errorf("IsTitleSession = %v, want %v", ev.IsTitleSession, tc.wantTitleSession)
+			}
+		})
+	}
+}
+
+// TestParseHookEvent_OnlyTitleFixturesAreTitleSessions checks the mark of the
+// title session against every captured payload.
+func TestParseHookEvent_OnlyTitleFixturesAreTitleSessions(t *testing.T) {
+	fixtures, err := filepath.Glob(filepath.Join("testdata", "hooks", "*", "*.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	t.Setenv("XDG_RUNTIME_DIR", shortXDGDir(t))
-	p := codex.NewProvider(t.TempDir(), 10*time.Second, 30*time.Minute, nil)
+	hookPayloads := 0
+	for _, fixture := range fixtures {
+		run := filepath.Base(filepath.Dir(fixture))
+		if run == "rollout" {
+			continue
+		}
+		hookPayloads++
 
-	ctx, cancel := context.WithCancel(context.Background())
-	sink := &hookSink{}
-	done := make(chan error, 1)
-	go func() { done <- p.Start(ctx, sink) }()
-	t.Cleanup(func() {
-		cancel()
-		<-done
-	})
-
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		err := codex.SendHook(ctx, bytes.NewReader(payload))
-		if err == nil {
-			break
+		payload, err := os.ReadFile(fixture)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ev, err := codex.ParseHookEvent(payload)
+		if err != nil {
+			t.Fatalf("%s: ParseHookEvent: %v", fixture, err)
 		}
 
-		listenerStarting := errors.Is(err, codex.ErrListenerUnavailable) && time.Now().Before(deadline)
-		if !listenerStarting {
-			t.Fatalf("SendHook: %v", err)
+		wantTitleSession := run == "interactive-title"
+		if ev.IsTitleSession != wantTitleSession {
+			t.Errorf("%s: IsTitleSession = %v, want %v", fixture, ev.IsTitleSession, wantTitleSession)
 		}
-		time.Sleep(20 * time.Millisecond)
+		if hasPath := ev.TranscriptPath != ""; hasPath == wantTitleSession {
+			t.Errorf("%s: TranscriptPath = %q, want a path only outside the title session", fixture, ev.TranscriptPath)
+		}
 	}
 
-	for time.Now().Before(deadline) {
-		if update, ok := sink.latestForSession(sessionID); ok {
-			if update.Directory != "/tmp/spike/cx" {
-				t.Errorf("Directory = %q, want /tmp/spike/cx", update.Directory)
-			}
-
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
+	if hookPayloads == 0 {
+		t.Fatal("found no hook payload fixtures")
 	}
-
-	t.Fatal("the provider emitted no update for the SessionEnd frame")
 }

@@ -36,6 +36,10 @@ type hookOverlay struct {
 	// lastActivity is the time of the most recent hook event for this session.
 	lastActivity time.Time
 
+	// endedAt is the time of the session_end hook. Zero when the session has
+	// not ended.
+	endedAt time.Time
+
 	// paneID is the multiplexer pane the latest stamped hook ran in.
 	paneID string
 }
@@ -202,6 +206,10 @@ func (p *Provider) handleHookFrame(raw []byte, sink provider.Sink) {
 		p.logger.Debug("codex hook: ignoring event with no name")
 		return
 	}
+	if ev.IsTitleSession {
+		p.logger.Debug("codex hook: ignoring title session event", "event", ev.EventName)
+		return
+	}
 
 	// Resolve the session key: prefer session ID, fall back to CWD lookup.
 	sessionID := ev.SessionID
@@ -217,15 +225,19 @@ func (p *Provider) handleHookFrame(raw []byte, sink provider.Sink) {
 
 	p.mu.Lock()
 	ov := p.overlays[sessionID]
-	ov.lastActivity = now
 	ov.paneID = cmp.Or(ev.PaneID, ov.paneID)
+	if ev.EventName == "session_end" {
+		ov.endedAt = now
+	} else {
+		ov.lastActivity = now
+	}
 
 	switch ev.EventName {
 	case "session_start", "user_prompt_submit", "pre_tool_use", "post_tool_use":
 		ov.statusType = "busy"
 		ov.hasPermission = false
 
-	case "stopped":
+	case "stopped", "session_end":
 		ov.statusType = "idle"
 		ov.hasPermission = false
 
@@ -276,12 +288,18 @@ func (p *Provider) sessionIDForCWD(cwd string) string {
 // and its hook overlay. The hook overlay's statusType/hasPermission/lastError
 // take precedence over the poll-derived defaults.
 func (p *Provider) mergeToUpdate(s Session, ov hookOverlay, now time.Time) provider.SessionUpdate {
-	src := "recent"
-	if p.recencyWindow > 0 && now.Sub(s.LastActivity) <= p.recencyWindow {
-		src = "live"
+	// Use the more recent of poll and hook lastActivity. A recent hook makes
+	// the session live regardless of mtime.
+	lastActivity := s.LastActivity
+	if ov.lastActivity.After(lastActivity) {
+		lastActivity = ov.lastActivity
 	}
-	// If a hook has fired recently, the session is live regardless of mtime.
-	if !ov.lastActivity.IsZero() && p.recencyWindow > 0 && now.Sub(ov.lastActivity) <= p.recencyWindow {
+	// An end is not activity: a session that ended after its last activity is
+	// over, however recently it ended.
+	ended := !ov.endedAt.IsZero() && !ov.endedAt.Before(lastActivity)
+
+	src := "recent"
+	if !ended && p.recencyWindow > 0 && now.Sub(lastActivity) <= p.recencyWindow {
 		src = "live"
 	}
 
@@ -291,12 +309,6 @@ func (p *Provider) mergeToUpdate(s Session, ov hookOverlay, now time.Time) provi
 		if src == "live" {
 			statusType = "busy"
 		}
-	}
-
-	// Use the more recent of poll and hook lastActivity.
-	lastActivity := s.LastActivity
-	if ov.lastActivity.After(lastActivity) {
-		lastActivity = ov.lastActivity
 	}
 
 	return provider.SessionUpdate{

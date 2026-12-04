@@ -62,6 +62,7 @@ func ReadFrame(r io.Reader) ([]byte, error) {
 //   - hook_event_name — the lifecycle event name
 //   - session_id      — the session identifier
 //   - cwd             — the working directory for the session
+//   - transcript_path — the rollout file of the session
 //
 // The parser is defensive: it tries multiple candidate field names for each
 // logical field so that a single correction here fixes all callers.
@@ -87,6 +88,14 @@ type HookEvent struct {
 
 	// PaneID is the multiplexer pane the hook ran in, if stamped.
 	PaneID string
+
+	// TranscriptPath is the rollout file of the session.
+	TranscriptPath string
+
+	// IsTitleSession is true for the second session that Codex starts in the
+	// same cwd to write the thread title. It has no rollout, so its
+	// transcript_path is JSON null. See testdata/hooks/README.md.
+	IsTitleSession bool
 }
 
 // hookEventNames maps both PascalCase and snake_case wire names to a canonical
@@ -180,6 +189,27 @@ func ParseHookEvent(raw []byte) (HookEvent, error) {
 	}
 
 	ev.PaneID = hookipc.PaneID(m)
+	ev.TranscriptPath, ev.IsTitleSession = transcriptPath(m)
 
 	return ev, nil
+}
+
+// transcriptPath returns the transcript_path of a decoded hook payload, and
+// whether the payload carries the key with a JSON null. An absent key is not
+// a null: only the title session sends the null.
+func transcriptPath(fields map[string]json.RawMessage) (path string, isNull bool) {
+	raw, present := fields["transcript_path"]
+	if !present {
+		return "", false
+	}
+
+	var value *string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", false
+	}
+	if value == nil {
+		return "", true
+	}
+
+	return *value, false
 }

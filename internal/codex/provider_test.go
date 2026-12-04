@@ -1,7 +1,9 @@
 package codex_test
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -471,4 +473,224 @@ func TestProvider_PollDoesNotWipeHookOverlay(t *testing.T) {
 
 	cancel()
 	<-done
+}
+
+// ── Real hook payloads: session end and the title session ────────────────────
+
+const (
+	interactiveSessionID = "00000000-0000-4000-8000-000000000001"
+	titleSessionID       = "00000000-0000-4000-8000-000000000003"
+)
+
+// startHookProvider runs a provider with no rollouts on a private hook socket.
+func startHookProvider(t *testing.T, sink provider.Sink) *codex.Provider {
+	t.Helper()
+	t.Setenv("XDG_RUNTIME_DIR", shortXDGDir(t))
+	p := codex.NewProvider(t.TempDir(), 10*time.Second, 30*time.Minute, nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- p.Start(ctx, sink) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	return p
+}
+
+// sendHook sends one hook payload down the real hook path. It retries while
+// the listener of the provider is still starting.
+func sendHook(t *testing.T, payload []byte) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+
+	for {
+		err := codex.SendHook(context.Background(), bytes.NewReader(payload))
+		if err == nil {
+			return
+		}
+
+		listenerStarting := errors.Is(err, codex.ErrListenerUnavailable) && time.Now().Before(deadline)
+		if !listenerStarting {
+			t.Fatalf("SendHook: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// sendHookFixture sends the captured payload of event from testdata/hooks/<run>.
+func sendHookFixture(t *testing.T, run, event string) {
+	t.Helper()
+	payload, err := os.ReadFile(filepath.Join("testdata", "hooks", run, event+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sendHook(t, payload)
+}
+
+// hookUpdates returns the updates that hook frames emitted for sessionID.
+func hookUpdates(sink *fakeSink, sessionID string) []provider.SessionUpdate {
+	all, _ := sink.snapshot()
+
+	var updates []provider.SessionUpdate
+	for _, u := range all {
+		if u.SessionID == sessionID {
+			updates = append(updates, u)
+		}
+	}
+	return updates
+}
+
+// awaitHookUpdate returns update number count that hook frames emitted for
+// sessionID. The listener handles frames in order and each handled frame emits
+// one update, so update number count belongs to frame number count.
+func awaitHookUpdate(t *testing.T, sink *fakeSink, sessionID string, count int) provider.SessionUpdate {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+
+	for time.Now().Before(deadline) {
+		if updates := hookUpdates(sink, sessionID); len(updates) >= count {
+			return updates[count-1]
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	t.Fatalf("timed out waiting for hook update %d of session %q", count, sessionID)
+	return provider.SessionUpdate{}
+}
+
+// pollSession runs one poll with no rollouts on disk and returns the entry of
+// sessionID in the emitted snapshot.
+func pollSession(p *codex.Provider, sink *fakeSink, sessionID string) (provider.SessionUpdate, bool) {
+	p.PollOnceForTest(sink, nil)
+
+	replaces := sink.snapshotReplaces()
+	for _, u := range replaces[len(replaces)-1] {
+		if u.SessionID == sessionID {
+			return u, true
+		}
+	}
+	return provider.SessionUpdate{}, false
+}
+
+func TestProvider_InteractiveFixturesDriveStatus(t *testing.T) {
+	sink := &fakeSink{}
+	startHookProvider(t, sink)
+
+	steps := []struct {
+		event      string
+		wantStatus string
+	}{
+		{event: "SessionStart", wantStatus: "busy"},
+		{event: "UserPromptSubmit", wantStatus: "busy"},
+		{event: "Stop", wantStatus: "idle"},
+	}
+
+	for i, step := range steps {
+		sendHookFixture(t, "interactive", step.event)
+		u := awaitHookUpdate(t, sink, interactiveSessionID, i+1)
+
+		if u.StatusType != step.wantStatus {
+			t.Errorf("%s: StatusType = %q, want %q", step.event, u.StatusType, step.wantStatus)
+		}
+		if u.Source != "live" {
+			t.Errorf("%s: Source = %q, want live", step.event, u.Source)
+		}
+		if u.Directory != "/tmp/spike/cx" {
+			t.Errorf("%s: Directory = %q, want /tmp/spike/cx", step.event, u.Directory)
+		}
+	}
+}
+
+func TestProvider_SessionEndIdlesBusySession(t *testing.T) {
+	sink := &fakeSink{}
+	p := startHookProvider(t, sink)
+
+	sendHookFixture(t, "interactive", "SessionStart")
+	sendHookFixture(t, "interactive", "UserPromptSubmit")
+	sendHook(t, []byte(`{"hook_event_name":"PermissionRequest","session_id":"`+interactiveSessionID+`","cwd":"/tmp/spike/cx"}`))
+	busy := awaitHookUpdate(t, sink, interactiveSessionID, 3)
+	if busy.StatusType != "busy" || !busy.HasPermission || busy.Source != "live" {
+		t.Fatalf("before SessionEnd: got %+v, want a live busy session with a pending permission", busy)
+	}
+
+	sendHookFixture(t, "interactive", "SessionEnd")
+	ended := awaitHookUpdate(t, sink, interactiveSessionID, 4)
+
+	if ended.StatusType != "idle" {
+		t.Errorf("StatusType = %q, want idle", ended.StatusType)
+	}
+	if ended.HasPermission {
+		t.Error("HasPermission = true, want false")
+	}
+	if ended.Source != "recent" {
+		t.Errorf("Source = %q, want recent: an ended session is not live", ended.Source)
+	}
+	if !ended.LastActivity.Equal(busy.LastActivity) {
+		t.Errorf("LastActivity = %v, want %v: an end is not activity", ended.LastActivity, busy.LastActivity)
+	}
+
+	polled, ok := pollSession(p, sink, interactiveSessionID)
+	if !ok {
+		t.Fatal("the poll dropped the ended session")
+	}
+	if polled != ended {
+		t.Errorf("after a poll: got %+v, want %+v", polled, ended)
+	}
+}
+
+func TestProvider_SessionStartAfterSessionEndIsLiveAgain(t *testing.T) {
+	sink := &fakeSink{}
+	startHookProvider(t, sink)
+
+	sendHookFixture(t, "interactive", "SessionEnd")
+	sendHookFixture(t, "interactive", "SessionStart")
+	resumed := awaitHookUpdate(t, sink, interactiveSessionID, 2)
+
+	if resumed.Source != "live" {
+		t.Errorf("Source = %q, want live", resumed.Source)
+	}
+	if resumed.StatusType != "busy" {
+		t.Errorf("StatusType = %q, want busy", resumed.StatusType)
+	}
+}
+
+func TestProvider_IgnoresTitleSession(t *testing.T) {
+	const markerSessionID = "00000000-0000-4000-8000-0000000000ff"
+
+	sink := &fakeSink{}
+	p := startHookProvider(t, sink)
+
+	sendHookFixture(t, "interactive", "SessionStart")
+	sendHookFixture(t, "interactive", "UserPromptSubmit")
+	sendHookFixture(t, "interactive", "Stop")
+	realSession := awaitHookUpdate(t, sink, interactiveSessionID, 3)
+
+	for _, event := range []string{"SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"} {
+		sendHookFixture(t, "interactive-title", event)
+	}
+	// Frames are handled in order: the update of this later frame shows that
+	// the provider is done with the title frames.
+	sendHook(t, []byte(`{"hook_event_name":"SessionStart","session_id":"`+markerSessionID+`","cwd":"/tmp/marker"}`))
+	awaitHookUpdate(t, sink, markerSessionID, 1)
+
+	if updates := hookUpdates(sink, titleSessionID); len(updates) != 0 {
+		t.Errorf("title session emitted %d updates, want 0: %+v", len(updates), updates)
+	}
+	if updates := hookUpdates(sink, interactiveSessionID); len(updates) != 3 {
+		t.Errorf("real session has %d updates, want 3: the title frames must not touch it", len(updates))
+	}
+
+	if _, ok := pollSession(p, sink, titleSessionID); ok {
+		t.Error("the provider holds a session for the title session")
+	}
+	polled, ok := pollSession(p, sink, interactiveSessionID)
+	if !ok {
+		t.Fatal("the real session is gone")
+	}
+	if polled != realSession {
+		t.Errorf("real session after the title frames: got %+v, want %+v", polled, realSession)
+	}
 }
