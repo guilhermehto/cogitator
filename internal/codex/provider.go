@@ -14,6 +14,7 @@ import (
 	"github.com/guilhermehto/cogitator/internal/harness"
 	"github.com/guilhermehto/cogitator/internal/hookipc"
 	"github.com/guilhermehto/cogitator/internal/provider"
+	"github.com/guilhermehto/cogitator/internal/records"
 	"github.com/guilhermehto/cogitator/internal/sessioncache"
 )
 
@@ -168,6 +169,9 @@ func (p *Provider) pollOnce(sink provider.Sink, sessions []Session) {
 	for _, s := range sessions {
 		current[s.ID] = struct{}{}
 		p.sessions[s.ID] = s
+		if s.subagent {
+			delete(p.overlays, s.ID)
+		}
 	}
 
 	// Prune sessions that have disappeared from disk, but only when they also
@@ -192,6 +196,9 @@ func (p *Provider) pollOnce(sink provider.Sink, sessions []Session) {
 	}
 	merged := make([]mergedEntry, 0, len(p.sessions))
 	for id, s := range p.sessions {
+		if s.subagent {
+			continue
+		}
 		merged = append(merged, mergedEntry{session: s, overlay: p.overlays[id]})
 	}
 
@@ -238,7 +245,14 @@ func (p *Provider) handleHookFrame(raw []byte, sink provider.Sink) {
 
 	now := time.Now()
 
+	source := rolloutSource(ev.TranscriptPath)
 	p.mu.Lock()
+	if source == records.SourceSubagent || p.sessions[sessionID].subagent {
+		turnSink := p.turnSink
+		p.mu.Unlock()
+		sendTurn(turnSink, ev, now, records.SourceSubagent)
+		return
+	}
 	ov := p.overlays[sessionID]
 	ov.paneID = cmp.Or(ev.PaneID, ov.paneID)
 	if ev.EventName == "session_end" {
@@ -285,7 +299,7 @@ func (p *Provider) handleHookFrame(raw []byte, sink provider.Sink) {
 	p.mu.Unlock()
 
 	sink.ApplyUpdate(p.mergeToUpdate(sess, ov, now))
-	sendTurn(turnSink, ev, now)
+	sendTurn(turnSink, ev, now, source)
 }
 
 // turnKinds names the hook events that mark a moment of a session. No other
@@ -299,12 +313,12 @@ var turnKinds = map[string]provider.TurnKind{
 
 // sendTurn sends the turn event of ev to sink, when ev marks a turn and a
 // sink is set.
-func sendTurn(sink provider.TurnSink, ev HookEvent, at time.Time) {
+func sendTurn(sink provider.TurnSink, ev HookEvent, at time.Time, source string) {
 	if sink == nil {
 		return
 	}
 
-	if turn, marksTurn := turnEvent(ev, at); marksTurn {
+	if turn, marksTurn := turnEvent(ev, at, source); marksTurn {
 		sink.Turn(turn)
 	}
 }
@@ -312,7 +326,7 @@ func sendTurn(sink provider.TurnSink, ev HookEvent, at time.Time) {
 // turnEvent returns the turn event of ev, and false when ev marks no turn.
 // Identity comes from the payload only: a session ID that the directory
 // lookup found is a guess, and a record must not hold a guess.
-func turnEvent(ev HookEvent, at time.Time) (provider.TurnEvent, bool) {
+func turnEvent(ev HookEvent, at time.Time, source string) (provider.TurnEvent, bool) {
 	kind, marksTurn := turnKinds[ev.EventName]
 	if !marksTurn || ev.SessionID == "" {
 		return provider.TurnEvent{}, false
@@ -323,7 +337,7 @@ func turnEvent(ev HookEvent, at time.Time) (provider.TurnEvent, bool) {
 		SessionID:      ev.SessionID,
 		Dir:            ev.CWD,
 		TranscriptPath: ev.TranscriptPath,
-		Source:         rolloutSource(ev.TranscriptPath),
+		Source:         source,
 		Kind:           kind,
 		At:             at,
 	}

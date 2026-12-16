@@ -657,6 +657,21 @@ func TestProvider_SessionStartAfterSessionEndIsLiveAgain(t *testing.T) {
 	}
 }
 
+func TestProvider_SubagentHookDoesNotCreateAnAgent(t *testing.T) {
+	sink := &fakeSink{}
+	p := startHookProvider(t, sink)
+	sendHook(t, []byte(`{"hook_event_name":"SessionStart","session_id":"child","transcript_path":"testdata/hooks/rollout/session_meta.subagent.json"}`))
+	sendHookFixture(t, "interactive", "Stop")
+	awaitHookUpdate(t, sink, interactiveSessionID, 1)
+
+	if updates := hookUpdates(sink, "child"); len(updates) != 0 {
+		t.Fatalf("child hook emitted updates: %+v", updates)
+	}
+	if _, ok := pollSession(p, sink, "child"); ok {
+		t.Fatal("child hook created an agent")
+	}
+}
+
 func TestProvider_IgnoresTitleSession(t *testing.T) {
 	const markerSessionID = "00000000-0000-4000-8000-0000000000ff"
 

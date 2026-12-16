@@ -22,17 +22,21 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/guilhermehto/cogitator/internal/pathnorm"
+	"github.com/guilhermehto/cogitator/internal/records"
 	"github.com/guilhermehto/cogitator/internal/sessioncache"
 )
 
 // Session holds the parsed summary of a single Codex rollout transcript.
 type Session struct {
+	subagent bool
+
 	// ID is the session UUID from the session_meta payload.
 	ID string
 
@@ -69,7 +73,8 @@ const maxTitleRunes = 80
 //     returned if the meta line was already parsed.
 //   - A file with no parseable session_meta line → skipped entirely.
 func ReadSessions(codexHome string) ([]Session, error) {
-	return readSessions(codexHome, nil)
+	sessions, err := readSessions(codexHome, nil)
+	return slices.DeleteFunc(sessions, func(session Session) bool { return session.subagent }), err
 }
 
 func readSessions(codexHome string, cache *sessioncache.Cache[Session]) ([]Session, error) {
@@ -174,9 +179,15 @@ func parseRolloutFile(path string) (Session, bool) {
 
 		switch raw.Type {
 		case "session_meta":
-			var p metaPayload
+			if hasMeta {
+				continue
+			}
+			var p historyMeta
 			if err := json.Unmarshal(raw.Payload, &p); err != nil {
 				continue
+			}
+			if metaSource(p.Source) == records.SourceSubagent {
+				return Session{ID: p.ID, subagent: true}, true
 			}
 			created, _ := parseTimestamp(p.Timestamp)
 			dir, _ := pathnorm.Canonical(p.CWD)
@@ -250,13 +261,6 @@ type rawLine struct {
 	Timestamp string          `json:"timestamp"`
 	Type      string          `json:"type"`
 	Payload   json.RawMessage `json:"payload"`
-}
-
-// metaPayload is the payload of a session_meta line.
-type metaPayload struct {
-	ID        string `json:"id"`
-	Timestamp string `json:"timestamp"`
-	CWD       string `json:"cwd"`
 }
 
 // eventMsgPayload is the payload of an event_msg line.

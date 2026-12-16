@@ -128,6 +128,25 @@ func TestReadSessions_EmptySessionsDir(t *testing.T) {
 	}
 }
 
+func TestReadSessionsExcludesGuardianWithCopiedParentMetadata(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "sessions")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	transcript := `{"timestamp":"2026-12-16T20:00:00Z","type":"session_meta","payload":{"id":"guardian","source":{"subagent":{"other":"guardian"}}}}
+{"timestamp":"2026-12-16T20:00:01Z","type":"session_meta","payload":{"id":"parent","source":"cli"}}
+`
+	if err := os.WriteFile(filepath.Join(dir, "rollout-guardian.jsonl"), []byte(transcript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sessions, err := codex.ReadSessions(home)
+	if err != nil || len(sessions) != 0 {
+		t.Fatalf("got sessions %+v, error %v, want no agent", sessions, err)
+	}
+}
+
 // TestReadSessions_NonExistentCodexHome verifies that a CODEX_HOME pointing at
 // a non-existent directory returns an empty slice and no error.
 func TestReadSessions_NonExistentCodexHome(t *testing.T) {
