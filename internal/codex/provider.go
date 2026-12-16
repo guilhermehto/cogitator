@@ -1,7 +1,6 @@
 package codex
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -254,7 +253,7 @@ func (p *Provider) handleHookFrame(raw []byte, sink provider.Sink) {
 		return
 	}
 	ov := p.overlays[sessionID]
-	ov.paneID = cmp.Or(ev.PaneID, ov.paneID)
+	ov.paneID = ev.PaneID
 	if ev.EventName == "session_end" {
 		ov.endedAt = now
 	} else {

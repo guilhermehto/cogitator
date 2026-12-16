@@ -8,9 +8,11 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -36,6 +38,31 @@ type entryCalls struct {
 type programOutput struct {
 	stdout bytes.Buffer
 	stderr bytes.Buffer
+}
+
+func TestDetachedCodexHookIgnoresInheritedPane(t *testing.T) {
+	if os.Getenv("COGITATOR_TEST_DETACHED_HOOK") == "1" {
+		payload, err := io.ReadAll(codexHookStdin())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]string
+		if err := json.Unmarshal(payload, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if fields["session_id"] != "current" || fields["cogitator_pane_id"] != "" {
+			t.Fatalf("detached hook payload = %s", payload)
+		}
+		return
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestDetachedCodexHookIgnoresInheritedPane$")
+	cmd.Env = append(os.Environ(), "COGITATOR_TEST_DETACHED_HOOK=1", "ZELLIJ=0", "ZELLIJ_SESSION_NAME=elsewhere", "ZELLIJ_PANE_ID=6")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Stdin = strings.NewReader(`{"session_id":"current"}`)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("detached hook: %v\n%s", err, output)
+	}
 }
 
 // newTestProgram returns a program whose entry points only record the call.

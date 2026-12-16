@@ -575,6 +575,19 @@ func pollSession(p *codex.Provider, sink *fakeSink, sessionID string) (provider.
 	return provider.SessionUpdate{}, false
 }
 
+func TestProvider_DetachedHookReleasesFormerPane(t *testing.T) {
+	sink := &fakeSink{}
+	startHookProvider(t, sink)
+	sendHook(t, []byte(`{"hook_event_name":"SessionStart","session_id":"current","cogitator_pane_id":"elsewhere:terminal_6"}`))
+	sendHook(t, []byte(`{"hook_event_name":"UserPromptSubmit","session_id":"current"}`))
+	if first := awaitHookUpdate(t, sink, "current", 1); first.PaneID != "elsewhere:terminal_6" {
+		t.Fatalf("initial pane = %q", first.PaneID)
+	}
+	if current := awaitHookUpdate(t, sink, "current", 2); current.PaneID != "" || current.StatusType != "busy" {
+		t.Fatalf("detached hook update = %+v", current)
+	}
+}
+
 func TestProvider_InteractiveFixturesDriveStatus(t *testing.T) {
 	sink := &fakeSink{}
 	startHookProvider(t, sink)

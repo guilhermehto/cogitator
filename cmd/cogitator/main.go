@@ -56,6 +56,16 @@ func hookStdin() io.Reader {
 	return bytes.NewReader(hookipc.StampPaneID(payload, ui.NewBackend().SelfPaneID()))
 }
 
+func codexHookStdin() io.Reader {
+	terminal, err := os.Open("/dev/tty")
+	if err != nil {
+		return os.Stdin
+	}
+	defer terminal.Close()
+
+	return hookStdin()
+}
+
 const (
 	exitOK          = 0
 	exitFailed      = 1
@@ -80,9 +90,9 @@ func subcommands() []subcommand {
 		{"zellij", runZellijCommand},
 		{"setup", runSetupCommand},
 		{"hooks", runHooksCommand},
-		{"claude-hook", func(args []string) { installOrForwardHook(args, runClaudeHookInstall, claudecode.SendHook) }},
-		{"codex-hook", func(args []string) { installOrForwardHook(args, runCodexHookInstall, codex.SendHook) }},
-		{"omp-hook", func(args []string) { installOrForwardHook(args, runOmpHookInstall, omp.SendHook) }},
+		{"claude-hook", func(args []string) { installOrForwardHook(args, runClaudeHookInstall, claudecode.SendHook, hookStdin) }},
+		{"codex-hook", func(args []string) { installOrForwardHook(args, runCodexHookInstall, codex.SendHook, codexHookStdin) }},
+		{"omp-hook", func(args []string) { installOrForwardHook(args, runOmpHookInstall, omp.SendHook, hookStdin) }},
 		{"sessions", runSessionsCommand},
 		{"standup", runStandupCommand},
 		{"jump", runJumpCommand},
@@ -506,7 +516,7 @@ func commandOutput(name string, args ...string) (string, error) {
 	return string(out), err
 }
 
-func installOrForwardHook(args []string, install func([]string), send func(context.Context, io.Reader) error) {
+func installOrForwardHook(args []string, install func([]string), send func(context.Context, io.Reader) error, stdin func() io.Reader) {
 	if len(args) > 0 && args[0] == "install" {
 		install(args[1:])
 		return
@@ -514,7 +524,7 @@ func installOrForwardHook(args []string, install func([]string), send func(conte
 
 	// A closed cogitator TUI is the expected case, not a failure: exit 0
 	// silently so the harness never shows a "hook failed" banner.
-	if err := send(context.Background(), hookStdin()); err != nil && !errors.Is(err, hookipc.ErrListenerUnavailable) {
+	if err := send(context.Background(), stdin()); err != nil && !errors.Is(err, hookipc.ErrListenerUnavailable) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
