@@ -662,6 +662,7 @@ func TestEnsureWindow_SessionModeFitsNameToSocketPath(t *testing.T) {
 		{"suffix stays in budget", "cz-repo/feat/improve-setup", []string{"cz-repo-feat"}, "cz-repo-fe-2"},
 		{"no trailing separator", "cz-repo/fea/xyz", nil, "cz-repo-fea"},
 		{"short name untouched", "cz/x", nil, "cz-x"},
+		{"no leading dot", ".cz/x", nil, "cz-x"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

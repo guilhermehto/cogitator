@@ -300,7 +300,7 @@ func (b Backend) newTab(canonicalDir, name string, argv, tabOptions []string) (m
 // held pane. `attach -b` cannot take options and a command together, and its
 // shell starts in cogitator's cwd.
 func (b Backend) newSession(canonicalDir, name string, argv []string) (mux.Target, error) {
-	session, err := b.freeSessionName(strings.ReplaceAll(name, "/", "-"), b.socketDir())
+	session, err := b.freeSessionName(sessionBase(name), b.socketDir())
 	if err != nil {
 		return "", err
 	}
@@ -358,6 +358,12 @@ func (b Backend) replacement(session string, old pane) (pane, error) {
 		}
 		time.Sleep(startupPoll)
 	}
+}
+
+// sessionBase makes name a session name zellij can address: it creates a
+// session whose name starts with "." but then reports it as not found.
+func sessionBase(name string) string {
+	return strings.TrimLeft(strings.ReplaceAll(name, "/", "-"), ".")
 }
 
 // freeSessionName is base, else the first free base-2, base-3, …: `attach -b`
